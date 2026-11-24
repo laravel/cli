@@ -1,0 +1,255 @@
+mod new;
+mod project;
+mod run;
+mod style;
+
+use std::ffi::OsString;
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
+use anyhow::Result;
+use clap::Parser;
+use new::Stack;
+use project::Project;
+use style::{Colors, Tone};
+
+const COMMANDS: [(&str, &str); 3] = [
+    ("new <NAME>", "Create a Laravel application"),
+    ("dev", "Start the application's development processes"),
+    ("<COMMAND>", "Run an application console command"),
+];
+
+const OPTIONS: [(&str, &str); 2] = [("-h, --help", "Print help"), ("-V, --version", "Print version")];
+
+const EXAMPLES: [&str; 5] = [
+    "laravel new example-app",
+    "laravel route:list --json",
+    "laravel help route:list",
+    "laravel -- dev",
+    "laravel -- --help",
+];
+
+/// Create a Laravel application.
+#[derive(Parser)]
+#[command(name = "laravel new")]
+struct New {
+    /// The application's directory name
+    name: String,
+    /// Use Laravel for Rust without asking
+    #[arg(long, conflicts_with = "go")]
+    rust: bool,
+    /// Use Laravel for Go without asking
+    #[arg(long)]
+    go: bool,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            style::error(format!("{error:#}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The CLI help, laid out like the application's command listing.
+fn help() -> String {
+    let colors = Colors::stdout();
+    let bold = |text: &str| match colors {
+        Colors::Plain => text.to_owned(),
+        _ => format!("\x1b[1m{text}\x1b[0m"),
+    };
+    // Options and literals in the accent, placeholders muted, as clap's help styles them...
+    let syntax = |text: &str| {
+        text.split(' ')
+            .map(|word| {
+                let (word, comma) = word.strip_suffix(',').map_or((word, ""), |word| (word, ","));
+                let tone = if word.starts_with(['<', '[']) {
+                    Tone::Muted
+                } else {
+                    Tone::Accent
+                };
+                format!("{}{comma}", tone.paint(word, colors))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let rows = |rows: &[(&str, &str)]| {
+        let width = rows.iter().map(|(syntax, _)| syntax.len()).max().unwrap_or_default();
+        rows.iter()
+            .map(|(name, description)| format!("  {}{}  {description}", syntax(name), " ".repeat(width - name.len())))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let examples = EXAMPLES.map(|example| format!("  {example}")).join("\n");
+
+    format!(
+        "Laravel CLI\n\n\
+         {} {} {}\n\n\
+         {}\n{}\n\n\
+         {}\n{}\n\n\
+         {}\n{examples}\n\n\
+         Run application commands from the project directory or any of its subdirectories.\n\
+         Use `--` to run an application command whose name this CLI reserves, such as `dev` or `--help`.",
+        bold("Usage:"),
+        Tone::Accent.paint("laravel", colors),
+        syntax("<COMMAND> [ARGS]..."),
+        bold("Commands:"),
+        rows(&COMMANDS),
+        bold("Options:"),
+        rows(&OPTIONS),
+        bold("Examples:"),
+    )
+}
+
+/// Parse `laravel new`, printing help or a parser error the way application commands do.
+fn parse_new(args: impl IntoIterator<Item = OsString>) -> Result<New, ExitCode> {
+    use clap::error::ErrorKind;
+    use clap::{CommandFactory, FromArgMatches};
+
+    let matches = New::command()
+        .styles(style::styles())
+        .try_get_matches_from(std::iter::once(OsString::from("laravel new")).chain(args));
+    match matches.and_then(|matches| New::from_arg_matches(&matches)) {
+        Ok(new) => Ok(new),
+        Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            let _ = error.print();
+            Err(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            style::error(parser_message(&error));
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+/// Clap's error with the framework's headlines: no `error:` prefix, names in backticks, and no tips.
+fn parser_message(error: &clap::Error) -> String {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let rendered = error.to_string();
+    let mut paragraphs = rendered.strip_prefix("error: ").unwrap_or(&rendered).split("\n\n");
+    let original = paragraphs.next().unwrap_or_default();
+    let argument = |kind| match error.get(kind) {
+        Some(ContextValue::String(value)) => Some(placeholderless(value)),
+        _ => None,
+    };
+    let headline = match error.kind() {
+        ErrorKind::UnknownArgument => {
+            argument(ContextKind::InvalidArg).map(|argument| format!("unexpected argument `{argument}`"))
+        }
+        ErrorKind::MissingRequiredArgument => match error.get(ContextKind::InvalidArg) {
+            Some(ContextValue::Strings(arguments)) if arguments.len() == 1 => Some(format!(
+                "missing required argument `{}`",
+                placeholderless(&arguments[0])
+            )),
+            Some(ContextValue::Strings(arguments)) => Some(format!(
+                "missing required arguments:\n  {}",
+                arguments
+                    .iter()
+                    .map(|argument| placeholderless(argument))
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            )),
+            _ => None,
+        },
+        ErrorKind::InvalidValue => {
+            argument(ContextKind::InvalidArg).map(|argument| format!("argument `{argument}` requires a value"))
+        }
+        ErrorKind::ArgumentConflict => argument(ContextKind::InvalidArg)
+            .map(|argument| format!("argument `{argument}` can't be used multiple times")),
+        _ => None,
+    };
+    let normalized = headline.is_some();
+    let paragraphs = paragraphs.skip_while(|paragraph| {
+        normalized && !paragraph.starts_with("Usage:") && !paragraph.starts_with("For more information,")
+    });
+    std::iter::once(headline.unwrap_or_else(|| original.to_owned()))
+        .chain(paragraphs.map(|paragraph| paragraph.replace("'--help'", "`--help`")))
+        .filter(|paragraph| !paragraph.trim_start().starts_with("tip:"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        .trim_end()
+        .to_owned()
+}
+
+fn run() -> Result<ExitCode> {
+    style::install_theme();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
+        None if args.is_empty() => {
+            println!("{}", help());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("--help" | "-h") => {
+            println!("{}", help());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("--version" | "-V") => {
+            println!("Laravel CLI {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("new") => {
+            let options = match parse_new(args.into_iter().skip(1)) {
+                Ok(options) => options,
+                Err(code) => return Ok(code),
+            };
+            let Some(stack) = stack(&options)? else {
+                style::info("Command cancelled.");
+                return Ok(ExitCode::FAILURE);
+            };
+            let destination = new::create(&options.name, stack)?;
+            style::success(format!("Application created in `{}`.", destination.display()));
+            eprintln!();
+            style::info(format!("Next steps\ncd {}\nlaravel dev", options.name));
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+
+    let project = Project::find(&std::env::current_dir()?)?;
+    if args.first().is_some_and(|arg| arg == "dev") {
+        if args.len() > 1 {
+            anyhow::bail!("the `dev` command takes no arguments; run application commands with `laravel -- dev`");
+        }
+        return run::dev(&project);
+    }
+    if args.first().is_some_and(|arg| arg == "--") {
+        args.remove(0);
+    }
+    run::command(&project, args)
+}
+
+/// The stack from `--rust` or `--go`, or the one the developer picks. `None` when they cancel.
+fn stack(options: &New) -> Result<Option<Stack>> {
+    match (options.rust, options.go) {
+        (true, _) => return Ok(Some(Stack::Rust)),
+        (_, true) => return Ok(Some(Stack::Go)),
+        _ => {}
+    }
+    anyhow::ensure!(
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        "choose a language with `--rust` or `--go`"
+    );
+    let choice = cliclack::select("Which language would you like to use?")
+        .item(Stack::Rust, "Rust", "")
+        .item(Stack::Go, "Go", "")
+        .interact();
+    match choice {
+        Ok(stack) => {
+            eprintln!();
+            Ok(Some(stack))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// An argument's name without its value placeholder: `--workspace`, not `--workspace <PATH>`.
+fn placeholderless(argument: &str) -> String {
+    match argument.strip_prefix('-') {
+        Some(_) => argument.split([' ', '=']).next().unwrap_or(argument).to_owned(),
+        None => format!("<{}>", argument.trim_matches(['[', ']', '<', '>', '.'])),
+    }
+}

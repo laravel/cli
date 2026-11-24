@@ -1,0 +1,33 @@
+[package]
+name = "laravel-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Create Laravel applications and run their commands"
+license = "MIT"
+repository = "https://github.com/laravel/cli"
+
+[[bin]]
+name = "laravel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+cliclack = "0.5"
+console = "0.16"
+getrandom = "0.3"
+serde_json = "1"
+toml_edit = "0.25"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
