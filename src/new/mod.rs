@@ -96,11 +96,7 @@ pub fn run(mut options: Options, interactive: bool, agent: bool, directory: &mut
             php::ask(&mut options.php_options, interactive)?;
             *directory = Some(php::installation_directory(&name)?);
             let steps = php::create(&name, &options.php_options, interactive)?;
-            ready(
-                &steps,
-                "Check out our documentation:",
-                "https://laravel.com/docs/installation#next-steps",
-            );
+            ready(&steps, "Check out our documentation:", "https://laravel.com/php/docs");
         }
     }
     Ok(())
