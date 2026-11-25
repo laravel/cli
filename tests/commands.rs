@@ -245,7 +245,18 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stderr, b"choose a language with `--rust` or `--go`\n");
+    assert_eq!(output.stderr, b"choose a language with `--rust`, `--go`, or `--php`\n");
+
+    let output = new_command(parent, parent)
+        .args(["my-app", "--rust", "--react"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.stderr,
+        b"the `--react` option only applies to PHP applications\n"
+    );
+    assert!(!parent.join("my-app").exists());
 
     let output = new_command(parent, parent)
         .args(["my-app", "--rust", "--go"])
@@ -380,10 +391,38 @@ fn cli_help_works_outside_an_application() {
         "no Laravel application found; run this command inside a Laravel Rust or Laravel Go project\n"
     );
 
-    let output = laravel(root.path()).arg("new").output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
+    let output = laravel(root.path()).args(["new", "--rust"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "missing required argument `<NAME>`\n\nUsage: laravel new <NAME>\n\nFor more information, try `--help`.\n"
+        "missing required argument `<NAME>`\n"
     );
+}
+
+#[test]
+fn agents_get_one_line_of_json_instead_of_progress() {
+    let repositories = repositories();
+    let parent = repositories.path();
+    let output = new_command(parent, parent)
+        .args(["my-app", "--rust"])
+        .env("AI_AGENT", "test-agent")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["success"], true);
+    assert_eq!(result["name"], "my-app");
+    assert_eq!(result["directory"], parent.join("my-app").display().to_string());
+
+    let output = new_command(parent, parent)
+        .args(["my-app", "--rust"])
+        .env("AI_AGENT", "test-agent")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["success"], false);
+    assert!(result["error"].as_str().unwrap().contains("already exists"), "{result}");
+    assert!(std::path::Path::new(result["log"].as_str().unwrap()).is_file());
 }

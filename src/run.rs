@@ -27,12 +27,12 @@ impl std::fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
-/// A tool's program name, which on Windows is the `.cmd` shim npm installs.
+/// A tool's program name, which on Windows is the `.cmd` or `.bat` shim the tool installs.
 pub fn program(tool: &str) -> String {
-    if cfg!(windows) && tool == "npm" {
-        "npm.cmd".to_owned()
-    } else {
-        tool.to_owned()
+    match tool {
+        "npm" | "npx" if cfg!(windows) => format!("{tool}.cmd"),
+        "composer" | "herd" | "valet" if cfg!(windows) => format!("{tool}.bat"),
+        tool => tool.to_owned(),
     }
 }
 
@@ -186,7 +186,7 @@ fn exit_code(output: &Output) -> u8 {
 
 /// Replace this process with `command` on Unix, preserving terminal and signal handling. Windows
 /// waits for it instead.
-fn replace(mut command: Command) -> Result<ExitCode> {
+pub fn replace(mut command: Command) -> Result<ExitCode> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

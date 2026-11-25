@@ -1,15 +1,16 @@
+mod agent;
 mod new;
 mod project;
+mod prompt;
 mod run;
 mod style;
+mod update;
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::Parser;
-use new::Stack;
 use project::Project;
 use style::{Colors, Tone};
 
@@ -28,20 +29,6 @@ const EXAMPLES: [&str; 5] = [
     "laravel -- dev",
     "laravel -- --help",
 ];
-
-/// Create a Laravel application.
-#[derive(Parser)]
-#[command(name = "laravel new")]
-struct New {
-    /// The application's directory name
-    name: String,
-    /// Use Laravel for Rust without asking
-    #[arg(long, conflicts_with = "go")]
-    rust: bool,
-    /// Use Laravel for Go without asking
-    #[arg(long)]
-    go: bool,
-}
 
 fn main() -> ExitCode {
     match run() {
@@ -104,14 +91,14 @@ fn help() -> String {
 }
 
 /// Parse `laravel new`, printing help or a parser error the way application commands do.
-fn parse_new(args: impl IntoIterator<Item = OsString>) -> Result<New, ExitCode> {
+fn parse_new(args: impl IntoIterator<Item = OsString>) -> Result<new::Options, ExitCode> {
     use clap::error::ErrorKind;
     use clap::{CommandFactory, FromArgMatches};
 
-    let matches = New::command()
+    let matches = new::Options::command()
         .styles(style::styles())
         .try_get_matches_from(std::iter::once(OsString::from("laravel new")).chain(args));
-    match matches.and_then(|matches| New::from_arg_matches(&matches)) {
+    match matches.and_then(|matches| new::Options::from_arg_matches(&matches)) {
         Ok(new) => Ok(new),
         Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = error.print();
@@ -195,13 +182,28 @@ fn run() -> Result<ExitCode> {
                 Ok(options) => options,
                 Err(code) => return Ok(code),
             };
-            let Some(stack) = stack(&options)? else {
-                style::info("Command cancelled.");
-                return Ok(ExitCode::FAILURE);
+            let mut directory = None;
+            if agent::detected() {
+                // Agents get no questions, a log file, and one line of JSON with the result...
+                let log = agent::Log::open()?;
+                let result = new::run(options, false, true, &mut directory);
+                let code = if result.is_ok() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+                log.finish(directory.as_deref(), &result);
+                return Ok(code);
+            }
+            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            return match new::run(options, interactive, false, &mut directory) {
+                Ok(()) => Ok(ExitCode::SUCCESS),
+                Err(error) if error.is::<prompt::Cancelled>() => {
+                    style::info("Command cancelled.");
+                    Ok(ExitCode::FAILURE)
+                }
+                Err(error) => Err(error),
             };
-            new::create(&options.name, stack)?;
-            ready(&options.name, stack);
-            return Ok(ExitCode::SUCCESS);
         }
         _ => {}
     }
@@ -217,59 +219,6 @@ fn run() -> Result<ExitCode> {
         args.remove(0);
     }
     run::command(&project, args)
-}
-
-/// The installer's closing message: the steps to start developing, and where the docs are.
-fn ready(name: &str, stack: Stack) {
-    let colors = Colors::stderr();
-    let command = |command: &str| Tone::Accent.paint(command, colors);
-    let docs = match stack {
-        Stack::Rust => "https://laravel.com/rust/docs",
-        Stack::Go => "https://laravel.com/go/docs",
-    };
-    style::callout(
-        "Application ready",
-        &[
-            "You can start your local development using:".to_owned(),
-            String::new(),
-            format!("1. {}", command(&format!("cd {name}"))),
-            format!("2. {}", command("laravel migrate")),
-            format!("3. {}", command("laravel dev")),
-            String::new(),
-            format!(
-                "{} Check out the documentation:",
-                style::bold("New to Laravel?", colors)
-            ),
-            Tone::Info.paint(docs, colors),
-            String::new(),
-            style::bold("Build something amazing!", colors),
-        ],
-    );
-}
-
-/// The stack from `--rust` or `--go`, or the one the developer picks. `None` when they cancel.
-fn stack(options: &New) -> Result<Option<Stack>> {
-    match (options.rust, options.go) {
-        (true, _) => return Ok(Some(Stack::Rust)),
-        (_, true) => return Ok(Some(Stack::Go)),
-        _ => {}
-    }
-    anyhow::ensure!(
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-        "choose a language with `--rust` or `--go`"
-    );
-    let choice = cliclack::select("Which language would you like to use?")
-        .item(Stack::Rust, "Rust", "")
-        .item(Stack::Go, "Go", "")
-        .interact();
-    match choice {
-        Ok(stack) => {
-            eprintln!();
-            Ok(Some(stack))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok(None),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// An argument's name without its value placeholder: `--workspace`, not `--workspace <PATH>`.

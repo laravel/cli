@@ -1,4 +1,4 @@
-//! `laravel new`: create an application from the starter app on GitHub.
+//! `laravel new` for Rust and Go: create an application from the starter app on GitHub.
 //!
 //! Until the frameworks are published, applications depend on framework checkouts by path. Each
 //! checkout lives in `~/.laravel/sources/<stack>-<commits>`, keyed by the commits it holds, so
@@ -90,20 +90,29 @@ impl Stack {
     }
 }
 
+/// Why `name` can't name a new Rust or Go application, if it can't.
+pub fn invalid_name(name: &str) -> Option<String> {
+    if !(name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+    {
+        return Some(
+            "application names must start with a letter and contain only letters, digits, hyphens or underscores"
+                .to_owned(),
+        );
+    }
+    let destination = std::env::current_dir().ok()?.join(name);
+    destination
+        .exists()
+        .then(|| format!("`{}` already exists; choose another name", destination.display()))
+}
+
 pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
-    ensure!(
-        name.starts_with(|c: char| c.is_ascii_alphabetic())
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
-        "application names must start with a letter and contain only letters, digits, hyphens or underscores"
-    );
+    if let Some(problem) = invalid_name(name) {
+        bail!(problem);
+    }
     let destination = std::env::current_dir()?.join(name);
-    ensure!(
-        !destination.exists(),
-        "`{}` already exists; choose another name",
-        destination.display()
-    );
     for (tool, install) in stack.tools() {
         ensure!(
             Command::new(run::program(tool)).arg("--version").output().is_ok(),

@@ -105,8 +105,34 @@ impl Colors {
         Self::detect(std::io::stdout().is_terminal())
     }
 
+    /// Plain while messages go to the agent log.
     pub fn stderr() -> Self {
-        Self::detect(std::io::stderr().is_terminal())
+        Self::detect(LOG.get().is_none() && std::io::stderr().is_terminal())
+    }
+}
+
+/// Where messages go while an agent runs the CLI, instead of stderr.
+static LOG: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
+/// Send messages to `file` instead of stderr, without colors, markers, or spinners.
+pub fn log_to(file: std::fs::File) {
+    let _ = LOG.set(std::sync::Mutex::new(file));
+}
+
+/// Whether messages show markers, spinners, and boxes: on a terminal, outside agent runs.
+fn styled() -> bool {
+    LOG.get().is_none() && std::io::stderr().is_terminal() && !dumb()
+}
+
+/// Write one line of a message to stderr, or to the agent log.
+fn line(text: std::fmt::Arguments) {
+    match LOG.get() {
+        Some(log) => {
+            use std::io::Write;
+            let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = writeln!(log, "{text}");
+        }
+        None => eprintln!("{text}"),
     }
 }
 
@@ -139,6 +165,11 @@ pub fn success(message: impl Display) {
     status(Tone::Success, "◆", message);
 }
 
+/// Print a warning on stderr.
+pub fn warn(message: impl Display) {
+    status(Tone::Warning, "▲", message);
+}
+
 /// Print an error message on stderr.
 pub fn error(message: impl Display) {
     status(Tone::Error, "■", message);
@@ -148,8 +179,8 @@ pub fn error(message: impl Display) {
 /// Redirected output and `TERM=dumb` are plain text.
 fn status(tone: Tone, marker: &str, message: impl Display) {
     let message = message.to_string();
-    if !std::io::stderr().is_terminal() || dumb() {
-        eprintln!("{message}");
+    if !styled() {
+        line(format_args!("{message}"));
         return;
     }
     let indented = message
@@ -164,7 +195,7 @@ fn status(tone: Tone, marker: &str, message: impl Display) {
         .collect::<Vec<_>>()
         .join("\n");
     let indented = indented.get(2..).unwrap_or_default();
-    eprintln!("{} {indented}", tone.paint(marker, Colors::stderr()));
+    line(format_args!("{} {indented}", tone.paint(marker, Colors::stderr())));
 }
 
 /// How long something took, as `12.3ms` or `1.25s`, matching the framework's durations.
@@ -188,6 +219,23 @@ fn style(tone: Tone) -> console::Style {
         Colors::Indexed => style.color256(tone.indexed()),
         Colors::Plain | Colors::Ansi => style.color256(tone.ansi()),
     }
+}
+
+/// Uncolored text that keeps attributes such as dim and reverse while stderr shows colors.
+fn plain() -> console::Style {
+    console::Style::new().force_styling(!matches!(Colors::stderr(), Colors::Plain))
+}
+
+/// `text` with each line indented two spaces, in `style`.
+fn indented(text: &str, style: &console::Style) -> String {
+    let mut text = text.to_owned();
+    if text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.lines().fold(String::new(), |mut output, line| {
+        output.push_str(&format!("  {}\n", style.apply_to(line)));
+        output
+    })
 }
 
 /// The framework's prompt and spinner presentation, for the parts of `cliclack` the CLI uses.
@@ -253,6 +301,66 @@ impl cliclack::Theme for Theme {
         }
     }
 
+    fn input_style(&self, state: &cliclack::ThemeState) -> console::Style {
+        match state {
+            cliclack::ThemeState::Cancel => plain().dim().strikethrough(),
+            cliclack::ThemeState::Submit => plain().dim(),
+            _ => plain(),
+        }
+    }
+
+    fn placeholder_style(&self, state: &cliclack::ThemeState) -> console::Style {
+        match state {
+            cliclack::ThemeState::Cancel => plain().hidden(),
+            _ => plain().dim(),
+        }
+    }
+
+    fn cursor_with_style(&self, cursor: &cliclack::StringCursor, style: &console::Style) -> String {
+        let (left, cursor, right) = cursor.split();
+        format!(
+            "{}{}{}",
+            style.apply_to(left),
+            plain().reverse().apply_to(cursor),
+            style.apply_to(right)
+        )
+    }
+
+    fn format_input(&self, state: &cliclack::ThemeState, cursor: &cliclack::StringCursor) -> String {
+        let input_style = self.input_style(state);
+        match state {
+            cliclack::ThemeState::Active | cliclack::ThemeState::Error(_) => {
+                indented(&self.cursor_with_style(cursor, &input_style), &console::Style::new())
+            }
+            _ => indented(&cursor.to_string(), &input_style),
+        }
+    }
+
+    fn format_placeholder(&self, state: &cliclack::ThemeState, cursor: &cliclack::StringCursor) -> String {
+        let placeholder_style = self.placeholder_style(state);
+        match state {
+            cliclack::ThemeState::Active | cliclack::ThemeState::Error(_) => indented(
+                &self.cursor_with_style(cursor, &placeholder_style),
+                &console::Style::new(),
+            ),
+            cliclack::ThemeState::Cancel => String::new(),
+            cliclack::ThemeState::Submit => indented(&cursor.to_string(), &placeholder_style),
+        }
+    }
+
+    fn format_confirm(&self, state: &cliclack::ThemeState, confirm: bool) -> String {
+        let yes = self.radio_item(state, confirm, "Yes", "");
+        let no = self.radio_item(state, !confirm, "No", "");
+        let divider = match state {
+            cliclack::ThemeState::Active => style(Tone::Muted).apply_to(" / ").to_string(),
+            _ => String::new(),
+        };
+        format!(
+            "  {}\n",
+            format!("{}{divider}{}", yes.trim_end(), no.trim_end()).trim_end()
+        )
+    }
+
     fn format_select_item(&self, state: &cliclack::ThemeState, selected: bool, label: &str, hint: &str) -> String {
         match state {
             cliclack::ThemeState::Cancel | cliclack::ThemeState::Submit if !selected => String::new(),
@@ -297,7 +405,7 @@ impl cliclack::Theme for Theme {
 /// reads on its own.
 pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     let started = std::time::Instant::now();
-    let spinner = (std::io::stderr().is_terminal() && !dumb()).then(|| {
+    let spinner = styled().then(|| {
         let spinner = cliclack::spinner();
         spinner.start(running);
         spinner
@@ -327,10 +435,10 @@ pub fn bold(text: &str, colors: Colors) -> String {
 /// A boxed callout on stderr. Only the installer's closing message uses one; other output uses the
 /// message markers. Redirected output and `TERM=dumb` print the label and lines without the box.
 pub fn callout(label: &str, lines: &[String]) {
-    if !std::io::stderr().is_terminal() || dumb() {
-        eprintln!("{label}\n");
-        for line in lines {
-            eprintln!("{line}");
+    if !styled() {
+        line(format_args!("{label}\n"));
+        for text in lines {
+            line(format_args!("{text}"));
         }
         return;
     }
@@ -346,7 +454,7 @@ pub fn callout(label: &str, lines: &[String]) {
     let width = (content_width + 4).max(label_width + 4);
     let row = |line: &str| {
         let padding = " ".repeat(width - 4 - console::measure_text_width(line));
-        eprintln!("{}  {line}{padding}  {}", border("│"), border("│"));
+        self::line(format_args!("{}  {line}{padding}  {}", border("│"), border("│")));
     };
 
     eprintln!();

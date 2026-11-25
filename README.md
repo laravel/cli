@@ -49,7 +49,13 @@ You need Git and Node.js, along with [Rust](https://rustup.rs) for a Laravel for
 laravel new example-app
 ```
 
-The CLI asks whether to use Rust or Go. To skip the question, such as in a script, pass `--rust` or `--go`. The CLI then downloads the starter application, creates its `.env` file with a new application key, initializes a Git repository, installs the npm dependencies, and compiles the application, so its first command starts right away.
+The CLI asks whether to use Rust, Go, or PHP. To skip the question, such as in a script, pass `--rust`, `--go`, or `--php`.
+
+For PHP, the CLI asks the Laravel installer's questions about starter kits and authentication, and accepts its options, such as `--react`, `--livewire`, `--database`, `--phpunit`, and `--no-boost`. Passing any of those options picks PHP. PHP applications need PHP and Composer, and keep using `php artisan` and `composer run dev`.
+
+When a coding agent runs `laravel new`, the CLI asks no questions and prints one line of JSON with the result. If it fails, the JSON includes the error and the path to a log of the installation. When a newer CLI is released, `laravel new` says so and offers to update first.
+
+For Rust and Go, the CLI downloads the starter application, creates its `.env` file with a new application key, initializes a Git repository, installs the npm dependencies, and compiles the application, so its first command starts right away.
 
 Then start the development server:
 
