@@ -144,8 +144,18 @@ fn parser_message(error: &clap::Error) -> String {
         ErrorKind::InvalidValue => {
             argument(ContextKind::InvalidArg).map(|argument| format!("argument `{argument}` requires a value"))
         }
-        ErrorKind::ArgumentConflict => argument(ContextKind::InvalidArg)
-            .map(|argument| format!("argument `{argument}` can't be used multiple times")),
+        // Clap reports a repeated argument as a conflict with itself...
+        ErrorKind::ArgumentConflict => match (error.get(ContextKind::InvalidArg), error.get(ContextKind::PriorArg)) {
+            (Some(ContextValue::String(argument)), Some(ContextValue::String(prior))) if argument == prior => Some(
+                format!("argument `{}` can't be used multiple times", placeholderless(argument)),
+            ),
+            (Some(ContextValue::String(argument)), Some(ContextValue::String(prior))) => Some(format!(
+                "argument `{}` can't be used with `{}`",
+                placeholderless(argument),
+                placeholderless(prior)
+            )),
+            _ => None,
+        },
         _ => None,
     };
     let normalized = headline.is_some();
