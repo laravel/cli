@@ -51,7 +51,7 @@ laravel new example-app
 
 The CLI asks whether to use Rust, Go, or PHP. To skip the question, such as in a script, pass `--rust`, `--go`, or `--php`.
 
-For PHP, the CLI asks the Laravel installer's questions about starter kits and authentication, and accepts its options, such as `--react`, `--livewire`, `--database`, `--phpunit`, and `--no-boost`. Passing any of those options picks PHP. PHP applications need PHP and Composer, and keep using `php artisan` and `composer run dev`.
+For PHP, the CLI asks the Laravel installer's questions about starter kits and authentication, and accepts its options, such as `--react`, `--livewire`, `--database`, `--phpunit`, and `--no-boost`. Passing any of those options picks PHP. PHP applications need PHP and Composer.
 
 When a coding agent runs `laravel new`, the CLI asks no questions and prints one line of JSON with the result. If it fails, the JSON includes the error and the path to a log of the installation. When a newer CLI is released, `laravel new` says so and offers to update first.
 
@@ -78,9 +78,9 @@ laravel help route:list
 laravel inspire
 ```
 
-The CLI compiles the application before each command and shows compiler output only when the build fails. A build that takes longer than a second shows a spinner, which disappears once the command starts. Commands keep their input, output, and exit status.
+In a PHP application, `laravel route:list` runs `php artisan route:list`. In a Rust or Go application, the CLI compiles the application before each command and shows compiler output only when the build fails. A build that takes longer than a second shows a spinner, which disappears once the command starts. Commands keep their input, output, and exit status.
 
-`laravel dev` runs the application's `npm run dev` script, which starts the server, the queue worker, and Vite. The CLI reserves `new` and `dev`. To run application commands with those names, put `--` first, as in `laravel -- dev`. Use `laravel --help` for the CLI's help and `laravel -- --help` for the application's command list.
+`laravel dev` runs the application's `npm run dev` script, or `composer run dev` in a PHP application, which starts the server, the queue worker, and Vite. The CLI reserves `new` and `dev`. To run application commands with those names, put `--` first, as in `laravel -- dev`. Use `laravel --help` for the CLI's help and `laravel -- --help` for the application's command list.
 
 ## Releases
 

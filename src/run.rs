@@ -36,11 +36,17 @@ pub fn program(tool: &str) -> String {
     }
 }
 
-/// Run an application command, building the application first without Cargo's or Go's output.
+/// Run an application command: Artisan for PHP, or the application's binary for Rust and Go, built
+/// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     let built = match project {
         Project::Rust(root) => build_rust(root, true),
         Project::Go(root) => build_go(root, true),
+        Project::Php(root) => {
+            let mut command = Command::new(program("php"));
+            command.arg("artisan").args(args).current_dir(root);
+            return replace(command);
+        }
     };
     let executable = match built {
         Ok(executable) => executable,
@@ -59,9 +65,12 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     replace(command)
 }
 
-/// Run the project's `npm run dev`.
+/// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
-    let mut command = Command::new(program("npm"));
+    let mut command = match project {
+        Project::Php(_) => Command::new(program("composer")),
+        Project::Rust(_) | Project::Go(_) => Command::new(program("npm")),
+    };
     command.args(["run", "dev"]).current_dir(project.root());
     replace(command)
 }

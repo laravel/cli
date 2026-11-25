@@ -8,6 +8,7 @@ use toml_edit::DocumentMut;
 pub enum Project {
     Rust(PathBuf),
     Go(PathBuf),
+    Php(PathBuf),
 }
 
 impl Project {
@@ -20,13 +21,16 @@ impl Project {
             if is_go_app(&directory.join("go.mod"))? {
                 return Ok(Self::Go(directory.to_path_buf()));
             }
+            if is_php_app(directory)? {
+                return Ok(Self::Php(directory.to_path_buf()));
+            }
         }
-        bail!("no Laravel application found; run this command inside a Laravel Rust or Laravel Go project");
+        bail!("no Laravel application found; run this command inside a Laravel application");
     }
 
     pub fn root(&self) -> &Path {
         match self {
-            Self::Rust(root) | Self::Go(root) => root,
+            Self::Rust(root) | Self::Go(root) | Self::Php(root) => root,
         }
     }
 }
@@ -62,4 +66,16 @@ fn is_go_app(manifest: &Path) -> Result<bool> {
         let line = line.strip_prefix("require").map_or(line, str::trim_start);
         line.starts_with("github.com/laravel/go-framework ")
     }))
+}
+
+/// A directory with an `artisan` script and a `composer.json` that requires `laravel/framework`.
+fn is_php_app(directory: &Path) -> Result<bool> {
+    let manifest = directory.join("composer.json");
+    if !directory.join("artisan").is_file() || !manifest.is_file() {
+        return Ok(false);
+    }
+    let contents = fs::read(&manifest).with_context(|| format!("couldn't read `{}`", manifest.display()))?;
+    let document = serde_json::from_slice::<serde_json::Value>(&contents)
+        .with_context(|| format!("couldn't parse `{}`", manifest.display()))?;
+    Ok(document["require"].get("laravel/framework").is_some())
 }

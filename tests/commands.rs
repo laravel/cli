@@ -356,6 +356,37 @@ fn runs_go_commands_with_the_application_exit_status() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("broken"), "{output:?}");
 }
 
+#[test]
+fn runs_php_commands_through_artisan() {
+    let root = TempDir::new().unwrap();
+    let app = root.path().join("app");
+    write(
+        &app.join("composer.json"),
+        r#"{"require": {"php": "^8.2", "laravel/framework": "^12.0"}}"#,
+    );
+    write(
+        &app.join("artisan"),
+        "<?php\nforeach (array_slice($argv, 1) as $arg) { echo $arg, \"\\n\"; }\nexit($argv[1] === 'fail' ? 37 : 0);\n",
+    );
+    fs::create_dir_all(app.join("app/Models")).unwrap();
+    let output = successful(
+        laravel(&app.join("app/Models"))
+            .args(["route:list", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(output.stdout, b"route:list\n--json\n");
+
+    let output = laravel(&app).arg("fail").output().unwrap();
+    assert_eq!(output.status.code(), Some(37));
+
+    // An `artisan` file alone isn't a Laravel application...
+    write(&app.join("composer.json"), r#"{"require": {"php": "^8.2"}}"#);
+    let output = laravel(&app).arg("route:list").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("no Laravel application found"));
+}
+
 #[cfg(unix)]
 #[test]
 fn forwards_non_unicode_arguments_without_loss() {
@@ -388,7 +419,7 @@ fn cli_help_works_outside_an_application() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "no Laravel application found; run this command inside a Laravel Rust or Laravel Go project\n"
+        "no Laravel application found; run this command inside a Laravel application\n"
     );
 
     let output = laravel(root.path()).args(["new", "--rust"]).output().unwrap();
