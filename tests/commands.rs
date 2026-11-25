@@ -152,7 +152,7 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
     let app = parent.join("my-app");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<_> = stderr.lines().collect();
-    assert_eq!(lines.len(), 8, "{stderr}");
+    assert_eq!(lines.len(), 15, "{stderr}");
     for (line, step) in lines.iter().zip([
         "Starter app downloaded  ",
         "npm dependencies installed  ",
@@ -162,10 +162,11 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
     }
     assert_eq!(
         lines[3..].join("\n"),
-        format!(
-            "Application created in `{}`.\n\nNext steps\ncd my-app\nlaravel dev",
-            app.display()
-        )
+        "Application ready\n\n\
+         You can start your local development using:\n\n\
+         1. cd my-app\n2. laravel migrate\n3. laravel dev\n\n\
+         New to Laravel? Check out the documentation:\nhttps://laravel.com/rust/docs\n\n\
+         Build something amazing!"
     );
 
     let manifest = fs::read_to_string(app.join("Cargo.toml"))

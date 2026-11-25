@@ -315,3 +315,51 @@ pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<
     }
     result
 }
+
+/// `text` in bold, or unchanged for plain output.
+pub fn bold(text: &str, colors: Colors) -> String {
+    match colors {
+        Colors::Plain => text.to_owned(),
+        _ => format!("\x1b[1m{text}\x1b[0m"),
+    }
+}
+
+/// A boxed callout on stderr. Only the installer's closing message uses one; other output uses the
+/// message markers. Redirected output and `TERM=dumb` print the label and lines without the box.
+pub fn callout(label: &str, lines: &[String]) {
+    if !std::io::stderr().is_terminal() || dumb() {
+        eprintln!("{label}\n");
+        for line in lines {
+            eprintln!("{line}");
+        }
+        return;
+    }
+    let colors = Colors::stderr();
+    let border = |text: &str| Tone::Success.paint(text, colors);
+    let label_width = console::measure_text_width(label);
+    let content_width = lines
+        .iter()
+        .map(|line| console::measure_text_width(line))
+        .max()
+        .unwrap_or_default();
+    // Two spaces of padding on each side, and room for the label in the top border.
+    let width = (content_width + 4).max(label_width + 4);
+    let row = |line: &str| {
+        let padding = " ".repeat(width - 4 - console::measure_text_width(line));
+        eprintln!("{}  {line}{padding}  {}", border("│"), border("│"));
+    };
+
+    eprintln!();
+    eprintln!(
+        "{} {} {}",
+        border("┌"),
+        bold(label, colors),
+        border(&format!("{}┐", "─".repeat(width - label_width - 2)))
+    );
+    row("");
+    for line in lines {
+        row(line);
+    }
+    row("");
+    eprintln!("{}", border(&format!("└{}┘", "─".repeat(width))));
+}

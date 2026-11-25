@@ -199,10 +199,8 @@ fn run() -> Result<ExitCode> {
                 style::info("Command cancelled.");
                 return Ok(ExitCode::FAILURE);
             };
-            let destination = new::create(&options.name, stack)?;
-            style::success(format!("Application created in `{}`.", destination.display()));
-            eprintln!();
-            style::info(format!("Next steps\ncd {}\nlaravel dev", options.name));
+            new::create(&options.name, stack)?;
+            ready(&options.name, stack);
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}
@@ -219,6 +217,34 @@ fn run() -> Result<ExitCode> {
         args.remove(0);
     }
     run::command(&project, args)
+}
+
+/// The installer's closing message: the steps to start developing, and where the docs are.
+fn ready(name: &str, stack: Stack) {
+    let colors = Colors::stderr();
+    let command = |command: &str| Tone::Accent.paint(command, colors);
+    let docs = match stack {
+        Stack::Rust => "https://laravel.com/rust/docs",
+        Stack::Go => "https://laravel.com/go/docs",
+    };
+    style::callout(
+        "Application ready",
+        &[
+            "You can start your local development using:".to_owned(),
+            String::new(),
+            format!("1. {}", command(&format!("cd {name}"))),
+            format!("2. {}", command("laravel migrate")),
+            format!("3. {}", command("laravel dev")),
+            String::new(),
+            format!(
+                "{} Check out the documentation:",
+                style::bold("New to Laravel?", colors)
+            ),
+            Tone::Info.paint(docs, colors),
+            String::new(),
+            style::bold("Build something amazing!", colors),
+        ],
+    );
 }
 
 /// The stack from `--rust` or `--go`, or the one the developer picks. `None` when they cancel.

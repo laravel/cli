@@ -1,3 +1,4 @@
 # Release builds use this exact toolchain on every runner; rustup installs it when missing.
 [toolchain]
 channel = "1.100.0"
+components = ["clippy", "rustfmt"]
