@@ -55,7 +55,7 @@ pub fn is_rust_app(manifest: &Path) -> Result<bool> {
             .is_some())
 }
 
-/// A Go module that requires `github.com/laravel/go-framework`.
+/// A Go module that requires `go.laravel.com`.
 fn is_go_app(manifest: &Path) -> Result<bool> {
     if !manifest.is_file() {
         return Ok(false);
@@ -64,7 +64,7 @@ fn is_go_app(manifest: &Path) -> Result<bool> {
     Ok(contents.lines().any(|line| {
         let line = line.trim_start();
         let line = line.strip_prefix("require").map_or(line, str::trim_start);
-        line.starts_with("github.com/laravel/go-framework ")
+        line.starts_with("go.laravel.com ")
     }))
 }
 

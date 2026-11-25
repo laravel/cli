@@ -228,7 +228,7 @@ fn scaffold(name: &str, stack: Stack, sources: &Path, destination: &Path) -> Res
             let framework = sources.join("go-framework");
             let mut edit = Command::new(run::program("go"));
             edit.arg("mod").arg("edit").arg({
-                let mut replace = std::ffi::OsString::from("-replace=github.com/laravel/go-framework=");
+                let mut replace = std::ffi::OsString::from("-replace=go.laravel.com=");
                 replace.push(&framework);
                 replace
             });

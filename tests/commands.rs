@@ -341,16 +341,13 @@ fn runs_go_commands_with_the_application_exit_status() {
     let app = root.path().join("app");
     write(
         &app.join("go.mod"),
-        "module app\n\ngo 1.22\n\nrequire github.com/laravel/go-framework v0.1.0\n\nreplace github.com/laravel/go-framework => ./framework\n",
+        "module app\n\ngo 1.22\n\nrequire go.laravel.com v0.1.0\n\nreplace go.laravel.com => ./framework\n",
     );
-    write(
-        &app.join("framework/go.mod"),
-        "module github.com/laravel/go-framework\n\ngo 1.22\n",
-    );
+    write(&app.join("framework/go.mod"), "module go.laravel.com\n\ngo 1.22\n");
     write(&app.join("framework/laravel.go"), "package laravel\n");
     write(
         &app.join("main.go"),
-        "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t_ \"github.com/laravel/go-framework\"\n)\n\nfunc main() {\n\tfor _, arg := range os.Args[1:] {\n\t\tfmt.Println(arg)\n\t}\n\tif len(os.Args) > 1 && os.Args[1] == \"fail\" {\n\t\tos.Exit(37)\n\t}\n}\n",
+        "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t_ \"go.laravel.com\"\n)\n\nfunc main() {\n\tfor _, arg := range os.Args[1:] {\n\t\tfmt.Println(arg)\n\t}\n\tif len(os.Args) > 1 && os.Args[1] == \"fail\" {\n\t\tos.Exit(37)\n\t}\n}\n",
     );
     let output = successful(
         laravel(&app.join("framework"))
