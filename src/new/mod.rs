@@ -19,15 +19,15 @@ pub use starter::Stack;
 pub struct Options {
     /// The application's directory name
     name: Option<String>,
+    /// Use Laravel for PHP without asking
+    #[arg(long, conflicts_with_all = ["rust", "go"])]
+    php: bool,
     /// Use Laravel for Rust without asking
-    #[arg(long, conflicts_with_all = ["go", "php"])]
+    #[arg(long, conflicts_with = "go")]
     rust: bool,
     /// Use Laravel for Go without asking
-    #[arg(long, conflicts_with = "php")]
-    go: bool,
-    /// Use Laravel for PHP without asking
     #[arg(long)]
-    php: bool,
+    go: bool,
     #[command(flatten)]
     php_options: php::PhpOptions,
 }
@@ -112,15 +112,15 @@ fn language(options: &Options, interactive: bool) -> Result<Language> {
         (true, _, _, None) => Ok(Language::Rust),
         (_, true, _, None) => Ok(Language::Go),
         (_, _, true, _) | (_, _, _, Some(_)) => Ok(Language::Php),
-        _ if !interactive => bail!("choose a language with `--rust`, `--go`, or `--php`"),
+        _ if !interactive => bail!("choose a language with `--php`, `--rust`, or `--go`"),
         _ => prompt::select(
             "Which language would you like to use?",
             &[
+                (Language::Php, "PHP", ""),
                 (Language::Rust, "Rust", ""),
                 (Language::Go, "Go", ""),
-                (Language::Php, "PHP", ""),
             ],
-            Language::Rust,
+            Language::Php,
         ),
     }
 }

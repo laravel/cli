@@ -245,7 +245,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stderr, b"choose a language with `--rust`, `--go`, or `--php`\n");
+    assert_eq!(output.stderr, b"choose a language with `--php`, `--rust`, or `--go`\n");
 
     let output = new_command(parent, parent)
         .args(["my-app", "--rust", "--react"])
@@ -263,7 +263,25 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .starts_with(b"argument `--rust` can't be used with `--go`\n"),
+        "{output:?}"
+    );
     assert!(!parent.join("my-app").exists());
+
+    let output = new_command(parent, parent)
+        .args(["my-app", "--database", "sqlite", "--database", "mysql"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .starts_with(b"argument `--database` can't be used multiple times\n"),
+        "{output:?}"
+    );
 }
 
 #[test]

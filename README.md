@@ -49,7 +49,7 @@ You need Git and Node.js, along with [Rust](https://rustup.rs) for a Laravel for
 laravel new example-app
 ```
 
-The CLI asks whether to use Rust, Go, or PHP. To skip the question, such as in a script, pass `--rust`, `--go`, or `--php`.
+The CLI asks whether to use PHP, Rust, or Go. To skip the question, such as in a script, pass `--php`, `--rust`, or `--go`.
 
 For PHP, the CLI asks the Laravel installer's questions about starter kits and authentication, and accepts its options, such as `--react`, `--livewire`, `--database`, `--phpunit`, and `--no-boost`. Passing any of those options picks PHP. PHP applications need PHP and Composer.
 
