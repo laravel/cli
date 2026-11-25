@@ -31,3 +31,7 @@ all = "warn"
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# The profile `dist` builds release binaries with.
+[profile.dist]
+inherits = "release"
