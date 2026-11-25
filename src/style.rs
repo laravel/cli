@@ -1,103 +1,69 @@
-//! Terminal styling that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework.
+//! Terminal output in Baton's style (laravel/baton), so the Laravel CLIs read alike: one timeline
+//! down the left edge, with every message, prompt, and step hung off it.
 
 use std::fmt::Display;
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::builder::styling::{Ansi256Color, Color, RgbColor, Style, Styles};
+use clap::builder::styling::{AnsiColor, Color, Style, Styles};
 
-/// A role in console output, with the framework's Tailwind shade for each.
+/// A color in console output. Baton keeps to the 16 ANSI colors, so the reader's own terminal
+/// theme decides the shades.
 #[derive(Clone, Copy)]
 pub enum Tone {
-    /// blue-400, for `●`.
-    Info,
-    /// emerald-400, for `◆`.
-    Success,
-    /// amber-400, for `▲` and invalid prompt input.
-    Warning,
-    /// rose-400, for `■`.
-    Error,
-    /// sky-300, for commands and options.
+    /// cyan, for the active prompt, spinners, and names in backticks.
     Accent,
-    /// zinc-500, for placeholders.
+    /// green, for success.
+    Success,
+    /// yellow, for warnings and invalid prompt input.
+    Warning,
+    /// red, for errors.
+    Error,
+    /// gray, for the rail and box borders.
+    Rail,
+    /// dim, for placeholders, hints, and timings.
     Muted,
 }
 
 impl Tone {
-    const fn rgb(self) -> (u8, u8, u8) {
+    const fn sgr(self) -> &'static str {
         match self {
-            Self::Info => (0x51, 0xa2, 0xff),
-            Self::Success => (0x00, 0xd4, 0x92),
-            Self::Warning => (0xff, 0xb9, 0x00),
-            Self::Error => (0xff, 0x63, 0x7e),
-            Self::Accent => (0x74, 0xd4, 0xff),
-            Self::Muted => (0x71, 0x71, 0x7b),
-        }
-    }
-
-    /// The nearest xterm 256-color index.
-    const fn indexed(self) -> u8 {
-        match self {
-            Self::Info => 75,
-            Self::Success => 42,
-            Self::Warning => 214,
-            Self::Error => 204,
-            Self::Accent => 117,
-            Self::Muted => 243,
-        }
-    }
-
-    /// The nearest of the 16 ANSI colors.
-    const fn ansi(self) -> u8 {
-        match self {
-            Self::Info => 4,
-            Self::Success => 2,
-            Self::Warning => 3,
-            Self::Error => 1,
-            Self::Accent => 6,
-            Self::Muted => 8,
-        }
-    }
-
-    fn color(self, colors: Colors) -> Color {
-        match colors {
-            Colors::Rgb => {
-                let (red, green, blue) = self.rgb();
-                Color::Rgb(RgbColor(red, green, blue))
-            }
-            Colors::Indexed => Color::Ansi256(Ansi256Color(self.indexed())),
-            Colors::Plain | Colors::Ansi => Color::Ansi256(Ansi256Color(self.ansi())),
+            Self::Accent => "36",
+            Self::Success => "32",
+            Self::Warning => "33",
+            Self::Error => "31",
+            Self::Rail => "90",
+            Self::Muted => "2",
         }
     }
 
     /// `text` in this tone, or unchanged for plain output.
     pub fn paint(self, text: impl Display, colors: Colors) -> String {
-        if matches!(colors, Colors::Plain) {
-            return text.to_string();
-        }
-        let style = Style::new().fg_color(Some(self.color(colors)));
-        format!("{style}{text}{style:#}")
+        sgr(self.sgr(), text, colors)
     }
 }
 
-/// The colors a stream supports.
+fn sgr(codes: &str, text: impl Display, colors: Colors) -> String {
+    let text = text.to_string();
+    if matches!(colors, Colors::Plain) || text.is_empty() {
+        return text;
+    }
+    format!("\x1b[{codes}m{text}\x1b[0m")
+}
+
+/// Whether a stream shows colors.
 #[derive(Clone, Copy)]
 pub enum Colors {
     Plain,
     Ansi,
-    Indexed,
-    Rgb,
 }
 
 impl Colors {
     fn detect(terminal: bool) -> Self {
-        if !terminal || !color_allowed() {
-            Self::Plain
-        } else if std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit") {
-            Self::Rgb
-        } else if std::env::var("TERM").is_ok_and(|term| term.contains("256color")) {
-            Self::Indexed
-        } else {
+        if terminal && color_allowed() {
             Self::Ansi
+        } else {
+            Self::Plain
         }
     }
 
@@ -114,12 +80,12 @@ impl Colors {
 /// Where messages go while an agent runs the CLI, instead of stderr.
 static LOG: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
 
-/// Send messages to `file` instead of stderr, without colors, markers, or spinners.
+/// Send messages to `file` instead of stderr, without colors, the timeline, or spinners.
 pub fn log_to(file: std::fs::File) {
     let _ = LOG.set(std::sync::Mutex::new(file));
 }
 
-/// Whether messages show markers, spinners, and boxes: on a terminal, outside agent runs.
+/// Whether output draws the timeline: on a terminal, outside agent runs.
 fn styled() -> bool {
     LOG.get().is_none() && std::io::stderr().is_terminal() && !dumb()
 }
@@ -146,56 +112,247 @@ fn dumb() -> bool {
 
 /// Help styles for clap, matching the hand-written CLI help.
 pub fn styles() -> Styles {
-    let colors = Colors::stdout();
-    let tone = |tone: Tone| Style::new().fg_color(Some(tone.color(colors)));
+    let ansi = |color: AnsiColor| Style::new().fg_color(Some(Color::Ansi(color)));
     Styles::styled()
         .header(Style::new().bold())
         .usage(Style::new().bold())
-        .literal(tone(Tone::Accent))
-        .placeholder(tone(Tone::Muted))
+        .literal(ansi(AnsiColor::Cyan))
+        .placeholder(Style::new().dimmed())
 }
 
-/// Print a neutral message on stderr. A first line followed by indented lines reads as a titled note.
-pub fn info(message: impl Display) {
-    status(Tone::Info, "●", message);
+/// `text` in bold, or unchanged for plain output.
+pub fn bold(text: &str, colors: Colors) -> String {
+    sgr("1", text, colors)
+}
+
+// The timeline...
+
+/// Set in a process this one hands over to, such as the CLI rerunning itself after an update, so
+/// the new process carries on the timeline instead of opening another.
+const CONTINUED: &str = "LARAVEL_CLI_TIMELINE";
+
+static OPENED: AtomicBool = AtomicBool::new(false);
+static WROTE_BLOCK: AtomicBool = AtomicBool::new(false);
+
+fn continued() -> bool {
+    std::env::var_os(CONTINUED).is_some()
+}
+
+/// Let `command` carry on this process's timeline.
+pub fn hand_over(command: &mut std::process::Command) {
+    if OPENED.load(Ordering::Relaxed) {
+        command.env(CONTINUED, "1");
+    }
+}
+
+/// The `╭` cap, written once by whatever draws first.
+fn open() {
+    if OPENED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // The process that handed over already drew the cap and blocks above.
+    if continued() {
+        WROTE_BLOCK.store(true, Ordering::Relaxed);
+        return;
+    }
+    // A blank line first, so the cap doesn't sit against the command that was typed.
+    eprintln!("\n{}", Tone::Rail.paint("╭", Colors::stderr()));
+}
+
+/// Open the timeline if needed and return the rail line that separates a block from the one before.
+fn begin_block() -> String {
+    open();
+    if WROTE_BLOCK.swap(true, Ordering::Relaxed) {
+        format!("{}\n", rail())
+    } else {
+        String::new()
+    }
+}
+
+/// Close the timeline with its `╰` cap, if anything opened it.
+pub fn close() {
+    show_cursor();
+    if OPENED.load(Ordering::Relaxed) {
+        eprintln!("{}\n", Tone::Rail.paint("╰", Colors::stderr()));
+    }
+}
+
+fn rail() -> String {
+    Tone::Rail.paint("│", Colors::stderr())
+}
+
+/// Write a block to the timeline, below the rail line that separates it from the one before.
+fn block(lines: &[String]) {
+    let separator = begin_block();
+    eprintln!("{separator}{}", lines.join("\n"));
+}
+
+/// `content` hung off the rail: `symbol` in the first row, the rail beside the rest.
+fn gutter(symbol: &str, content: &[String]) -> Vec<String> {
+    let rail = rail();
+    content
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let edge = if row == 0 { symbol } else { &rail };
+            if text.is_empty() {
+                edge.to_owned()
+            } else {
+                format!("{edge}  {text}")
+            }
+        })
+        .collect()
+}
+
+/// The terminal's width, less a column of margin so nothing writes into the last cell.
+fn usable() -> usize {
+    let columns = console::Term::stderr().size_checked().map_or(80, |(_, columns)| columns as usize);
+    columns.saturating_sub(1).max(GUTTER + 1)
+}
+
+/// The rail, its glyph, and the two spaces after it.
+const GUTTER: usize = 3;
+
+/// Boxes share a width so they keep a rhythm down the timeline.
+const BOX_WIDTH: usize = 64;
+
+fn box_width() -> usize {
+    BOX_WIDTH.min(usable() - GUTTER)
+}
+
+/// The shared measure, widened for a token that can't be broken, but never past the terminal.
+fn measure_for(needed: usize) -> usize {
+    (usable() - GUTTER).min(BOX_WIDTH.max(needed))
+}
+
+fn text_width(text: &str) -> usize {
+    console::measure_text_width(text)
+}
+
+/// `text` padded with spaces to `columns`.
+fn pad(text: &str, columns: usize) -> String {
+    format!("{text}{}", " ".repeat(columns.saturating_sub(text_width(text))))
+}
+
+/// The words of `text`, keeping a backtick pair whole so a command is never broken across lines.
+fn tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut code = false;
+    for (index, character) in text.char_indices() {
+        match character {
+            '`' => code = !code,
+            ' ' if !code => {
+                if index > start {
+                    tokens.push(&text[start..index]);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        tokens.push(&text[start..]);
+    }
+    tokens
+}
+
+/// `text` broken on words to `columns`, one entry per line. A blank line stays blank.
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut current = String::new();
+        for token in tokens(paragraph) {
+            if !current.is_empty() && text_width(&current) + 1 + text_width(token) > columns {
+                lines.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(token);
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+/// Backtick pairs in cyan, the one piece of markup the timeline has. Inside colored text a span
+/// takes the reader's own foreground instead, since cyan in a green or red line reads as two
+/// colors fighting.
+fn code_spans(text: &str, tone: Option<Tone>) -> String {
+    let colors = Colors::stderr();
+    let parts: Vec<&str> = text.split('`').collect();
+    // An odd number of backticks leaves the last one unpaired, and it stays plain text.
+    let unpaired = parts.len().is_multiple_of(2);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let inside = index % 2 == 1;
+            if inside && !(unpaired && index == parts.len() - 1) {
+                let span = format!("`{part}`");
+                match tone {
+                    Some(_) => span,
+                    None => Tone::Accent.paint(span, colors),
+                }
+            } else {
+                let part = if inside { format!("`{part}") } else { (*part).to_owned() };
+                tone.map_or_else(|| part.clone(), |tone| tone.paint(&part, colors))
+            }
+        })
+        .collect()
+}
+
+/// The longest word in `text`, which the measure grows to fit rather than break.
+fn longest_token(text: &str) -> usize {
+    text.lines()
+        .flat_map(tokens)
+        .map(text_width)
+        .max()
+        .unwrap_or_default()
+}
+
+/// The line that opens a command: a cyan block the width of its title, joined to the rail by `▐`.
+pub fn intro(title: &str) {
+    if !styled() || continued() {
+        return;
+    }
+    let colors = Colors::stderr();
+    block(&[format!(
+        "{}{}",
+        Tone::Accent.paint("▐", colors),
+        sgr("1;30;46", format!("  {title} "), colors)
+    )]);
 }
 
 /// Print a success message on stderr.
 pub fn success(message: impl Display) {
-    status(Tone::Success, "◆", message);
+    note(Tone::Success, "✔", message);
 }
 
 /// Print a warning on stderr.
 pub fn warn(message: impl Display) {
-    status(Tone::Warning, "▲", message);
+    note(Tone::Warning, "▲", message);
 }
 
 /// Print an error message on stderr.
 pub fn error(message: impl Display) {
-    status(Tone::Error, "■", message);
+    note(Tone::Error, "✘", message);
 }
 
-/// A terminal shows the marker, uncolored under `NO_COLOR`, and indents continuations under it.
-/// Redirected output and `TERM=dumb` are plain text.
-fn status(tone: Tone, marker: &str, message: impl Display) {
+/// A glyph in the rail and the message beside it, wrapped to the shared measure. Redirected output
+/// and `TERM=dumb` are plain text.
+fn note(tone: Tone, symbol: &str, message: impl Display) {
     let message = message.to_string();
     if !styled() {
         line(format_args!("{message}"));
         return;
     }
-    let indented = message
-        .lines()
-        .map(|line| {
-            if line.is_empty() {
-                String::new()
-            } else {
-                format!("  {line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let indented = indented.get(2..).unwrap_or_default();
-    line(format_args!("{} {indented}", tone.paint(marker, Colors::stderr())));
+    let lines: Vec<String> = wrap(&message, measure_for(longest_token(&message)))
+        .iter()
+        .map(|line| code_spans(line, Some(tone)))
+        .collect();
+    block(&gutter(&tone.paint(symbol, Colors::stderr()), &lines));
 }
 
 /// How long something took, as `12.3ms` or `1.25s`, matching the framework's durations.
@@ -207,113 +364,284 @@ pub fn elapsed(duration: std::time::Duration) -> String {
     }
 }
 
-/// `tone` as a `console` style for prompts and spinners, which write to stderr.
-fn style(tone: Tone) -> console::Style {
+/// A box hung off the rail, with `title` in its top border and `footer` in its bottom one. The rail
+/// is the box's left edge, joined to its bottom border by `├──`.
+fn titled_box(symbol: &str, title: &str, title_tone: Option<Tone>, content: &[String], footer: &str, width: usize) -> Vec<String> {
     let colors = Colors::stderr();
-    let style = console::Style::new().force_styling(!matches!(colors, Colors::Plain));
-    match colors {
-        Colors::Rgb => {
-            let (red, green, blue) = tone.rgb();
-            style.true_color(red, green, blue)
+    let border = |text: &str| Tone::Rail.paint(text, colors);
+    let title = match title_tone {
+        Some(tone) => code_spans(title, Some(tone)),
+        None => sgr("2", title, colors),
+    };
+    let top = format!("{symbol}  {title} ");
+    let top_rule = (GUTTER + width).saturating_sub(text_width(&top) + 1);
+    let mut lines = vec![format!("{top}{}", border(&format!("{}╮", "─".repeat(top_rule))))];
+    for text in content {
+        lines.push(format!("{}  {}{}", rail(), pad(text, width - 1), border("│")));
+    }
+    let tail = if footer.is_empty() {
+        "╯".to_owned()
+    } else {
+        format!(" {footer} ╯")
+    };
+    let bottom_rule = width.saturating_sub(text_width(&tail));
+    lines.push(border(&format!("├──{}{tail}", "─".repeat(bottom_rule))));
+    lines
+}
+
+/// A boxed callout on the timeline, for the installer's closing message. Redirected output and
+/// `TERM=dumb` print the label and lines without the box.
+pub fn callout(label: &str, lines: &[String]) {
+    if !styled() {
+        line(format_args!("{label}\n"));
+        for text in lines {
+            line(format_args!("{text}"));
         }
-        Colors::Indexed => style.color256(tone.indexed()),
-        Colors::Plain | Colors::Ansi => style.color256(tone.ansi()),
+        return;
+    }
+    let needed = lines.iter().map(|line| text_width(line)).max().unwrap_or_default();
+    // The right border, and a column of air before it.
+    let width = measure_for(needed + 2);
+    block(&titled_box(
+        &Tone::Success.paint("✔", Colors::stderr()),
+        label,
+        Some(Tone::Success),
+        lines,
+        "",
+        width,
+    ));
+}
+
+static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Hide the cursor while a spinner draws. Ctrl+C or a termination signal would otherwise end the
+/// process with the cursor still hidden, leaving the shell without one, so they restore it first.
+fn hide_cursor() {
+    static RESTORE_ON_SIGNAL: std::sync::Once = std::sync::Once::new();
+    RESTORE_ON_SIGNAL.call_once(|| {
+        let _ = ctrlc::set_handler(|| {
+            show_cursor();
+            eprintln!();
+            std::process::exit(130);
+        });
+    });
+    if !CURSOR_HIDDEN.swap(true, Ordering::Relaxed) {
+        let _ = console::Term::stderr().hide_cursor();
     }
 }
 
-/// Uncolored text that keeps attributes such as dim and reverse while stderr shows colors.
-fn plain() -> console::Style {
-    console::Style::new().force_styling(!matches!(Colors::stderr(), Colors::Plain))
-}
-
-/// `text` with each line indented two spaces, in `style`.
-fn indented(text: &str, style: &console::Style) -> String {
-    let mut text = text.to_owned();
-    if text.ends_with('\n') {
-        text.push('\n');
+fn show_cursor() {
+    if CURSOR_HIDDEN.swap(false, Ordering::Relaxed) {
+        let _ = console::Term::stderr().show_cursor();
     }
-    text.lines().fold(String::new(), |mut output, line| {
-        output.push_str(&format!("  {}\n", style.apply_to(line)));
-        output
-    })
 }
 
-/// The framework's prompt and spinner presentation, for the parts of `cliclack` the CLI uses.
-///
-/// Questions start with `›`, which is sky while active, zinc once answered, amber while invalid, and
-/// rose when cancelled. Choices are indented two spaces, without rails. Finished spinners use the
-/// message markers.
+/// A blank row under a spinner, so it never sits against the bottom of the window. Prompts get one
+/// from the newline that ends their frame. The space keeps indicatif from dropping an empty last line.
+const SPINNER_BUFFER: &str = "\n ";
+
+/// A titled box of labeled values, like the summary of what a step set up, with `footer` in its
+/// bottom border. Long values wrap beside their label. Redirected output prints the label and rows
+/// without the box.
+pub fn summary(label: &str, rows: &[(&str, String)], footer: &str) {
+    let key_width = rows.iter().map(|(key, _)| text_width(key)).max().unwrap_or_default() + 3;
+    if !styled() {
+        line(format_args!("{label}"));
+        for (key, value) in rows {
+            line(format_args!("{}{value}", pad(key, key_width)));
+        }
+        return;
+    }
+    let width = box_width();
+    // The box's padding and right border, and a column of air before it.
+    let value_width = width.saturating_sub(key_width + 2).max(1);
+    let colors = Colors::stderr();
+    let lines: Vec<String> = rows
+        .iter()
+        .flat_map(|(key, value)| {
+            wrap(value, value_width)
+                .into_iter()
+                .enumerate()
+                .map(move |(index, text)| {
+                    let key = if index == 0 { *key } else { "" };
+                    format!("{}{text}", pad(&Tone::Muted.paint(key, colors), key_width))
+                })
+        })
+        .collect();
+    block(&titled_box(
+        &Tone::Success.paint("✔", colors),
+        label,
+        Some(Tone::Success),
+        &lines,
+        footer,
+        width,
+    ));
+}
+
+/// Run one step of work behind a spinner, then replace the spinner with `✔ done` and how long it
+/// took. Redirected output prints only the finished line. A failed step leaves no line, so its error
+/// reads on its own.
+pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let started = std::time::Instant::now();
+    let colors = Colors::stderr();
+    let spinner = styled().then(|| {
+        let first = !OPENED.load(Ordering::Relaxed) || !WROTE_BLOCK.load(Ordering::Relaxed);
+        let separator = begin_block();
+        let spinner = cliclack::spinner().with_template(&format!(
+            "{separator}{{spinner{}}}  {{msg}}{SPINNER_BUFFER}",
+            if matches!(colors, Colors::Plain) { "" } else { ":.cyan" }
+        ));
+        hide_cursor();
+        spinner.start(code_spans(running, None));
+        (spinner, separator, first)
+    });
+    let result = work();
+    let line = format!(
+        "{}  {}",
+        code_spans(done, Some(Tone::Success)),
+        Tone::Muted.paint(elapsed(started.elapsed()), colors)
+    );
+    show_cursor();
+    match (&result, spinner) {
+        (Ok(_), Some((spinner, separator, _))) => {
+            spinner.stop(format!("{separator}{}  {line}", Tone::Success.paint("✔", colors)));
+        }
+        (Err(_), Some((spinner, _, first))) => {
+            spinner.clear();
+            // The error that follows takes the place this step would have had.
+            if first {
+                WROTE_BLOCK.store(false, Ordering::Relaxed);
+            }
+        }
+        (Ok(_), None) => success(line),
+        (Err(_), None) => {}
+    }
+    result
+}
+
+/// A spinner beside `message` for work that leaves nothing behind, off the timeline. It disappears
+/// when dropped.
+pub fn transient_spinner(message: &str) -> TransientSpinner {
+    let spinner = cliclack::spinner().with_template(&format!(
+        "{{spinner{}}}  {{msg}}{SPINNER_BUFFER}",
+        if matches!(Colors::stderr(), Colors::Plain) { "" } else { ":.cyan" }
+    ));
+    hide_cursor();
+    spinner.start(message);
+    TransientSpinner(spinner)
+}
+
+pub struct TransientSpinner(cliclack::ProgressBar);
+
+impl Drop for TransientSpinner {
+    fn drop(&mut self) {
+        self.0.clear();
+        show_cursor();
+    }
+}
+
+// Prompts...
+
+/// Set while a prompt draws the rail line above itself, the way every other block does.
+static PROMPT_SEPARATED: AtomicBool = AtomicBool::new(false);
+
+/// Get the timeline ready for a prompt.
+pub fn before_prompt() {
+    PROMPT_SEPARATED.store(!begin_block().is_empty(), Ordering::Relaxed);
+}
+
+/// Baton's prompt: the label in the top border of a box hung off the rail, the answer inside, and
+/// the hint or error beneath. `◆` waits on an answer, `✔` has one, `▲` holds invalid input, and
+/// `✘` was cancelled.
 struct Theme;
 
 pub fn install_theme() {
     cliclack::set_theme(Theme);
 }
 
+fn plain() -> console::Style {
+    console::Style::new().force_styling(!matches!(Colors::stderr(), Colors::Plain))
+}
+
+/// One row inside the prompt's box.
+fn row(text: &str) -> String {
+    format!(
+        "{}  {}{}\n",
+        rail(),
+        pad(text, box_width() - 1),
+        Tone::Rail.paint("│", Colors::stderr())
+    )
+}
+
 impl cliclack::Theme for Theme {
-    fn bar_color(&self, state: &cliclack::ThemeState) -> console::Style {
+    fn state_symbol(&self, state: &cliclack::ThemeState) -> String {
         use cliclack::ThemeState;
 
-        style(match state {
-            ThemeState::Active => Tone::Accent,
-            ThemeState::Submit => Tone::Muted,
-            ThemeState::Error(_) => Tone::Warning,
-            ThemeState::Cancel => Tone::Error,
-        })
-    }
-
-    fn state_symbol(&self, state: &cliclack::ThemeState) -> String {
-        self.bar_color(state).apply_to("›").to_string()
-    }
-
-    fn radio_symbol(&self, state: &cliclack::ThemeState, selected: bool) -> String {
+        let colors = Colors::stderr();
         match state {
-            cliclack::ThemeState::Active if selected => style(Tone::Accent).apply_to("●").to_string(),
-            cliclack::ThemeState::Active => style(Tone::Muted).apply_to("○").to_string(),
-            _ => String::new(),
+            ThemeState::Active => Tone::Accent.paint("◆", colors),
+            ThemeState::Submit => Tone::Success.paint("✔", colors),
+            ThemeState::Error(_) => Tone::Warning.paint("▲", colors),
+            ThemeState::Cancel => Tone::Error.paint("✘", colors),
         }
     }
 
-    fn warning_symbol(&self) -> String {
-        style(Tone::Warning).apply_to("▲").to_string()
+    fn spinner_chars(&self) -> String {
+        "⠂⠒⠐⠰⠠⠤⠄⠆ ".to_owned()
     }
 
-    fn error_symbol(&self) -> String {
-        style(Tone::Error).apply_to("■").to_string()
+    fn format_progress_start(&self, template: &str, _grouped: bool, _last: bool) -> String {
+        template.to_owned()
     }
 
-    fn active_symbol(&self) -> String {
-        style(Tone::Success).apply_to("◆").to_string()
+    fn format_progress_message(&self, text: &str) -> String {
+        text.to_owned()
+    }
+
+    fn format_progress_with_state(&self, message: &str, _grouped: bool, _last: bool, _state: &cliclack::ThemeState) -> String {
+        message.to_owned()
     }
 
     fn format_header(&self, state: &cliclack::ThemeState, prompt: &str) -> String {
-        format!("{} {prompt}\n", self.state_symbol(state))
+        use cliclack::ThemeState;
+
+        let separator = if PROMPT_SEPARATED.load(Ordering::Relaxed) {
+            format!("{}\n", rail())
+        } else {
+            String::new()
+        };
+        let tone = match state {
+            ThemeState::Error(_) => Some(Tone::Warning),
+            ThemeState::Cancel => Some(Tone::Error),
+            _ => None,
+        };
+        let top = titled_box(&self.state_symbol(state), prompt, tone, &[], "", box_width());
+        format!("{separator}{}\n", top[0])
     }
 
-    fn format_footer_with_message(&self, state: &cliclack::ThemeState, message: &str) -> String {
+    fn format_footer_with_message(&self, state: &cliclack::ThemeState, _message: &str) -> String {
+        use cliclack::ThemeState;
+
+        let colors = Colors::stderr();
+        let bottom = titled_box("", "", None, &[], "", box_width()).pop().unwrap_or_default();
         match state {
-            cliclack::ThemeState::Active if !message.is_empty() => {
-                format!("  {}\n", style(Tone::Muted).apply_to(message))
+            ThemeState::Error(error) if !error.is_empty() => {
+                format!("{bottom}\n{}  {}\n", rail(), Tone::Warning.paint(error, colors))
             }
-            cliclack::ThemeState::Error(error) if !error.is_empty() => {
-                format!("  {} {error}\n", self.warning_symbol())
-            }
-            _ => String::new(),
+            ThemeState::Cancel => format!("{bottom}\n{}  {}\n", rail(), Tone::Error.paint("Canceled.", colors)),
+            _ => format!("{bottom}\n"),
         }
     }
 
     fn input_style(&self, state: &cliclack::ThemeState) -> console::Style {
         match state {
             cliclack::ThemeState::Cancel => plain().dim().strikethrough(),
-            cliclack::ThemeState::Submit => plain().dim(),
             _ => plain(),
         }
     }
 
-    fn placeholder_style(&self, state: &cliclack::ThemeState) -> console::Style {
-        match state {
-            cliclack::ThemeState::Cancel => plain().hidden(),
-            _ => plain().dim(),
-        }
+    fn placeholder_style(&self, _state: &cliclack::ThemeState) -> console::Style {
+        plain().dim()
     }
 
     fn cursor_with_style(&self, cursor: &cliclack::StringCursor, style: &console::Style) -> String {
@@ -327,147 +655,92 @@ impl cliclack::Theme for Theme {
     }
 
     fn format_input(&self, state: &cliclack::ThemeState, cursor: &cliclack::StringCursor) -> String {
-        let input_style = self.input_style(state);
+        let style = self.input_style(state);
         match state {
             cliclack::ThemeState::Active | cliclack::ThemeState::Error(_) => {
-                indented(&self.cursor_with_style(cursor, &input_style), &console::Style::new())
+                row(&self.cursor_with_style(cursor, &style))
             }
-            _ => indented(&cursor.to_string(), &input_style),
+            _ => row(&style.apply_to(cursor.to_string()).to_string()),
         }
     }
 
     fn format_placeholder(&self, state: &cliclack::ThemeState, cursor: &cliclack::StringCursor) -> String {
-        let placeholder_style = self.placeholder_style(state);
+        let style = self.placeholder_style(state);
         match state {
-            cliclack::ThemeState::Active | cliclack::ThemeState::Error(_) => indented(
-                &self.cursor_with_style(cursor, &placeholder_style),
-                &console::Style::new(),
-            ),
-            cliclack::ThemeState::Cancel => String::new(),
-            cliclack::ThemeState::Submit => indented(&cursor.to_string(), &placeholder_style),
+            cliclack::ThemeState::Active | cliclack::ThemeState::Error(_) => {
+                row(&self.cursor_with_style(cursor, &style))
+            }
+            _ => row(""),
         }
     }
 
     fn format_confirm(&self, state: &cliclack::ThemeState, confirm: bool) -> String {
-        let yes = self.radio_item(state, confirm, "Yes", "");
-        let no = self.radio_item(state, !confirm, "No", "");
-        let divider = match state {
-            cliclack::ThemeState::Active => style(Tone::Muted).apply_to(" / ").to_string(),
-            _ => String::new(),
-        };
-        format!(
-            "  {}\n",
-            format!("{}{divider}{}", yes.trim_end(), no.trim_end()).trim_end()
-        )
-    }
-
-    fn format_select_item(&self, state: &cliclack::ThemeState, selected: bool, label: &str, hint: &str) -> String {
-        match state {
-            cliclack::ThemeState::Cancel | cliclack::ThemeState::Submit if !selected => String::new(),
-            _ => format!("  {}\n", self.radio_item(state, selected, label, hint).trim_end()),
-        }
-    }
-
-    fn format_progress_start(&self, template: &str, _grouped: bool, _last: bool) -> String {
-        let spinner = match Colors::stderr() {
-            Colors::Plain => String::new(),
-            Colors::Rgb => {
-                let (red, green, blue) = Tone::Accent.rgb();
-                format!(".#{red:02x}{green:02x}{blue:02x}")
-            }
-            Colors::Indexed => format!(".{}", Tone::Accent.indexed()),
-            Colors::Ansi => format!(".{}", Tone::Accent.ansi()),
-        };
-        format!("{{spinner:{spinner}}} {template}")
-    }
-
-    fn format_progress_with_state(
-        &self,
-        message: &str,
-        _grouped: bool,
-        _last: bool,
-        state: &cliclack::ThemeState,
-    ) -> String {
         use cliclack::ThemeState;
 
-        let marker = match state {
-            ThemeState::Active => return message.replace('{', "{{").replace('}', "}}"),
-            ThemeState::Submit => self.active_symbol(),
-            ThemeState::Cancel => self.warning_symbol(),
-            ThemeState::Error(_) => self.error_symbol(),
-        };
-        format!("{marker} {}", message.replace('\n', "\n  "))
-    }
-}
-
-/// Run one step of work behind a spinner, then replace the spinner with `◆ done` and how long it
-/// took. Redirected output prints only the finished line. A failed step leaves no line, so its error
-/// reads on its own.
-pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let started = std::time::Instant::now();
-    let spinner = styled().then(|| {
-        let spinner = cliclack::spinner();
-        spinner.start(running);
-        spinner
-    });
-    let result = work();
-    let line = format!(
-        "{done}  {}",
-        Tone::Muted.paint(elapsed(started.elapsed()), Colors::stderr())
-    );
-    match (&result, spinner) {
-        (Ok(_), Some(spinner)) => spinner.stop(line),
-        (Err(_), Some(spinner)) => spinner.clear(),
-        (Ok(_), None) => success(line),
-        (Err(_), None) => {}
-    }
-    result
-}
-
-/// `text` in bold, or unchanged for plain output.
-pub fn bold(text: &str, colors: Colors) -> String {
-    match colors {
-        Colors::Plain => text.to_owned(),
-        _ => format!("\x1b[1m{text}\x1b[0m"),
-    }
-}
-
-/// A boxed callout on stderr. Only the installer's closing message uses one; other output uses the
-/// message markers. Redirected output and `TERM=dumb` print the label and lines without the box.
-pub fn callout(label: &str, lines: &[String]) {
-    if !styled() {
-        line(format_args!("{label}\n"));
-        for text in lines {
-            line(format_args!("{text}"));
+        let colors = Colors::stderr();
+        let dot = Tone::Accent.paint("● ", colors);
+        match state {
+            ThemeState::Active | ThemeState::Error(_) if confirm => {
+                row(&format!("{dot}Yes{}", Tone::Muted.paint(" / ○ No", colors)))
+            }
+            ThemeState::Active | ThemeState::Error(_) => {
+                row(&format!("{}{dot}No", Tone::Muted.paint("○ Yes / ", colors)))
+            }
+            ThemeState::Submit => row(if confirm { "Yes" } else { "No" }),
+            ThemeState::Cancel => row(&self.input_style(state).apply_to(if confirm { "Yes" } else { "No" }).to_string()),
         }
-        return;
     }
-    let colors = Colors::stderr();
-    let border = |text: &str| Tone::Success.paint(text, colors);
-    let label_width = console::measure_text_width(label);
-    let content_width = lines
-        .iter()
-        .map(|line| console::measure_text_width(line))
-        .max()
-        .unwrap_or_default();
-    // Two spaces of padding on each side, and room for the label in the top border.
-    let width = (content_width + 4).max(label_width + 4);
-    let row = |line: &str| {
-        let padding = " ".repeat(width - 4 - console::measure_text_width(line));
-        self::line(format_args!("{}  {line}{padding}  {}", border("│"), border("│")));
-    };
 
-    eprintln!();
-    eprintln!(
-        "{} {} {}",
-        border("┌"),
-        bold(label, colors),
-        border(&format!("{}┐", "─".repeat(width - label_width - 2)))
-    );
-    row("");
-    for line in lines {
-        row(line);
+    /// The highlighted option's hint sits at the right of its row.
+    fn format_select_item(&self, state: &cliclack::ThemeState, selected: bool, label: &str, hint: &str) -> String {
+        use cliclack::ThemeState;
+
+        let colors = Colors::stderr();
+        match state {
+            ThemeState::Submit | ThemeState::Cancel if !selected => String::new(),
+            ThemeState::Submit => row(label),
+            ThemeState::Cancel => row(&self.input_style(state).apply_to(label).to_string()),
+            _ if selected => {
+                let option = format!("{}{label}", Tone::Accent.paint("› ● ", colors));
+                let room = (box_width() - 1).saturating_sub(text_width(&option) + 2);
+                let hint = if hint.is_empty() || text_width(hint) > room {
+                    String::new()
+                } else {
+                    format!("{}{}", " ".repeat(room - text_width(hint)), Tone::Muted.paint(hint, colors))
+                };
+                row(&format!("{option}{hint}"))
+            }
+            _ => row(&Tone::Muted.paint(format!("  ○ {label}"), colors)),
+        }
     }
-    row("");
-    eprintln!("{}", border(&format!("└{}┘", "─".repeat(width))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_keep_backtick_spans_whole() {
+        assert_eq!(
+            tokens("run `php artisan boost:install` later"),
+            ["run", "`php artisan boost:install`", "later"]
+        );
+    }
+
+    #[test]
+    fn wrap_breaks_on_words_and_never_inside_a_span() {
+        assert_eq!(
+            wrap("one two `three four` five", 12),
+            ["one two", "`three four`", "five"]
+        );
+        assert_eq!(wrap("first\n\nthird", 64), ["first", "", "third"]);
+    }
+
+    #[test]
+    fn code_spans_leave_an_unpaired_backtick_as_text() {
+        // Tests don't run on a terminal, so nothing is colored.
+        assert_eq!(code_spans("a `b` c", None), "a `b` c");
+        assert_eq!(code_spans("a `b", None), "a `b");
+        assert_eq!(code_spans("`a` `b", Some(Tone::Error)), "`a` `b");
+    }
 }

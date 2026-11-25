@@ -453,7 +453,7 @@ pub fn create(name: &str, options: &PhpOptions, interactive: bool) -> Result<Vec
     };
 
     if options.boost && !options.no_boost {
-        install_boost(&directory, interactive);
+        install_boost(&directory);
     }
 
     let mut steps = vec![format!("cd {name}")];
@@ -543,7 +543,7 @@ fn install_pest(directory: &Path, options: &PhpOptions) {
     }
 }
 
-fn install_boost(directory: &Path, interactive: bool) {
+fn install_boost(directory: &Path) {
     let composer = run::program("composer");
     let mut require = command(&composer, &["require", "laravel/boost:^2.2", "--dev", "-W"]);
     require.current_dir(directory);
@@ -555,21 +555,18 @@ fn install_boost(directory: &Path, interactive: bool) {
         return;
     }
 
-    let mut install = command(&run::program("php"), &["artisan", "boost:install"]);
+    // `boost:install --no-interaction` takes Boost's defaults: every feature, for the agents it
+    // finds installed. Running `boost:install` again later changes them.
+    let mut install = command(&run::program("php"), &["artisan", "boost:install", "--no-interaction"]);
     install.current_dir(directory);
-    if interactive {
-        // `boost:install` asks its own questions, so it gets the terminal...
-        match install.status() {
-            Ok(status) if status.success() => style::success("Boost initialized"),
-            _ => style::warn("Laravel Boost couldn't be initialized; run `php artisan boost:install` later."),
-        }
-    } else {
-        install.arg("--no-interaction");
-        optional(style::task(
-            "Initializing Laravel Boost...",
-            "Boost initialized",
-            || succeed(&mut install),
-        ));
+    if optional(style::task(
+        "Configuring Laravel Boost...",
+        "Boost configured",
+        || succeed(&mut install),
+    ))
+    .is_some()
+    {
+        boost_summary(directory);
     }
 
     // Add `boost:update` to the `post-update-cmd` Composer script...
@@ -586,6 +583,71 @@ fn install_boost(directory: &Path, interactive: bool) {
         _ => *scripts = serde_json::json!(["@php artisan boost:update --ansi"]),
     }
     let _ = write_composer_json(&path, &content);
+}
+
+/// What `boost:install` set up, from the `boost.json` it writes.
+fn boost_summary(directory: &Path) {
+    let rows = fs::read_to_string(directory.join("boost.json"))
+        .ok()
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+        .and_then(|config| boost_rows(&config));
+    if let Some(rows) = rows {
+        style::summary("Laravel Boost", &rows, "run `php artisan boost:install` to change");
+    }
+}
+
+/// The summary's rows, or none when `boost.json` isn't shaped as expected, so a change in Boost
+/// hides the summary instead of making it wrong. A row with nothing to show is left out.
+fn boost_rows(config: &serde_json::Value) -> Option<Vec<(&'static str, String)>> {
+    let agents: Vec<String> = config
+        .get("agents")?
+        .as_array()?
+        .iter()
+        .map(|agent| agent.as_str().map(agent_name))
+        .collect::<Option<_>>()?;
+    let agents = if agents.is_empty() {
+        "None found".to_owned()
+    } else {
+        agents.join(", ")
+    };
+
+    let skills = config.get("skills").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+    let enabled = |key: &str| config.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    let installed: Vec<String> = [
+        enabled("guidelines").then(|| "Guidelines".to_owned()),
+        (skills > 0).then(|| format!("{skills} skill{}", if skills == 1 { "" } else { "s" })),
+        enabled("mcp").then(|| "MCP server".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut rows = vec![("Agents", agents)];
+    if !installed.is_empty() {
+        rows.push(("Installed", installed.join(", ")));
+    }
+    Some(rows)
+}
+
+/// The name Boost shows for an agent in `boost.json`, or the key in title case for one it added
+/// since.
+fn agent_name(key: &str) -> String {
+    match key {
+        "claude_code" => "Claude Code".to_owned(),
+        "copilot" => "GitHub Copilot".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        _ => key
+            .split('_')
+            .map(|word| {
+                let mut characters = word.chars();
+                characters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(characters).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 
 /// Write `composer.json` the way Composer does: four-space indents and a trailing newline.
@@ -816,4 +878,40 @@ fn files(directory: &Path) -> Vec<PathBuf> {
             if path.is_dir() { files(&path) } else { vec![path] }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn boost_rows_summarize_what_boost_set_up() {
+        let config = json!({
+            "agents": ["claude_code", "cursor", "new_agent"],
+            "guidelines": true,
+            "mcp": true,
+            "skills": ["a", "b"],
+        });
+        assert_eq!(
+            boost_rows(&config).unwrap(),
+            [
+                ("Agents", "Claude Code, Cursor, New Agent".to_owned()),
+                ("Installed", "Guidelines, 2 skills, MCP server".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn boost_rows_say_when_no_agents_were_found_and_skip_an_empty_row() {
+        let config = json!({ "agents": [], "guidelines": false });
+        assert_eq!(boost_rows(&config).unwrap(), [("Agents", "None found".to_owned())]);
+    }
+
+    #[test]
+    fn boost_rows_are_hidden_when_agents_arent_a_list_of_names() {
+        assert_eq!(boost_rows(&json!({ "guidelines": true })), None);
+        assert_eq!(boost_rows(&json!({ "agents": "claude_code" })), None);
+        assert_eq!(boost_rows(&json!({ "agents": [{ "name": "claude_code" }] })), None);
+    }
 }

@@ -17,21 +17,20 @@ impl std::error::Error for Cancelled {}
 
 fn answered<T>(answer: std::io::Result<T>) -> Result<T> {
     match answer {
-        Ok(answer) => {
-            eprintln!();
-            Ok(answer)
-        }
+        Ok(answer) => Ok(answer),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Err(Cancelled.into()),
         Err(error) => Err(error.into()),
     }
 }
 
 pub fn confirm(question: &str, default: bool) -> Result<bool> {
+    crate::style::before_prompt();
     answered(cliclack::confirm(question).initial_value(default).interact())
 }
 
 /// Pick one of `options`, each a value, a label, and a hint shown beside it.
 pub fn select<T: Clone + Eq>(question: &str, options: &[(T, &str, &str)], default: T) -> Result<T> {
+    crate::style::before_prompt();
     let mut select = cliclack::select(question).initial_value(default);
     for (value, label, hint) in options {
         select = select.item(value.clone(), *label, *hint);
@@ -44,6 +43,7 @@ pub fn text(
     placeholder: &str,
     validate: impl Fn(&String) -> Result<(), String> + 'static,
 ) -> Result<String> {
+    crate::style::before_prompt();
     answered(
         cliclack::input(question)
             .placeholder(placeholder)

@@ -163,15 +163,11 @@ fn quietly(mut command: Command, progress: bool) -> std::io::Result<Output> {
         Ok(output) => output,
         Err(_) => {
             let spinner = (progress && std::io::stderr().is_terminal()).then(|| {
-                let spinner = cliclack::spinner();
-                spinner.start("Compiling...");
-                spinner
+                crate::style::transient_spinner("Compiling...")
             });
-            let output = receiver.recv().map_err(std::io::Error::other)?;
-            if let Some(spinner) = spinner {
-                spinner.clear();
-            }
-            output
+            let output = receiver.recv().map_err(std::io::Error::other);
+            drop(spinner);
+            output?
         }
     }
 }
