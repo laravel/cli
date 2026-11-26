@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -13,10 +15,6 @@ fn laravel(directory: &Path) -> Command {
 fn successful(output: Output) -> Output {
     assert!(output.status.success(), "{output:?}");
     output
-}
-
-fn git(directory: &Path, args: &[&str]) {
-    successful(Command::new("git").current_dir(directory).args(args).output().unwrap());
 }
 
 fn write(path: &Path, contents: &str) {
@@ -43,68 +41,114 @@ fn main() {
 }
 "#;
 
-/// Repositories laid out like github.com: the Rust starter app on `0.x`, and the framework
-/// it depends on by sibling path.
-fn repositories() -> TempDir {
-    let root = TempDir::new().unwrap();
-    for (repository, package, branch) in [
-        ("laravel/rust-framework", "laravel-rust", "0.x"),
-        ("inertiajs/inertia-laravel-rust", "inertia-laravel-rust", "0.x"),
-        ("laravel/vite-rust", "laravel-vite-rust", "0.x"),
-    ] {
-        let repository = root.path().join(repository);
-        write(
-            &repository.join("Cargo.toml"),
-            &format!("[package]\nname = {package:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
-        );
-        write(&repository.join("src/lib.rs"), "");
-        commit(&repository, branch);
-    }
-    let app = root.path().join("laravel/rust");
-    write(
-        &app.join("Cargo.toml"),
-        r#"
-[package]
-name = "starter"
-version = "0.1.0"
-edition = "2024"
-[lib]
-name = "app"
-[dependencies]
-laravel-rust = { path = "../rust-framework", features = [] }
-"#,
-    );
-    write(&app.join("src/lib.rs"), "");
-    write(&app.join("src/main.rs"), RUST_MAIN);
-    write(
-        &app.join(".env.example"),
-        "APP_NAME=Example\nAPP_KEY=\nREVERB_APP_KEY=\n",
-    );
-    commit(&app, "0.x");
-    root
+/// A stand-in for github.com: a local HTTP server and the files it serves, which `site` holds.
+struct GitHub {
+    root: TempDir,
+    url: String,
 }
 
-fn commit(repository: &Path, branch: &str) {
-    git(repository, &["init", "--quiet", "--initial-branch", branch]);
-    git(repository, &["add", "."]);
-    git(
-        repository,
+impl GitHub {
+    /// Serve `site/<path>` with 200 and `site/<path>.redirect` as a 302 to the URL inside it.
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let site = root.path().join("site");
+        fs::create_dir(&site).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let path = site.join(request.split(' ').nth(1).unwrap().trim_start_matches('/'));
+                let redirect = path.with_file_name(format!("{}.redirect", path.file_name().unwrap().display()));
+                let (head, body) = if path.is_file() {
+                    ("200 OK".to_owned(), fs::read(&path).unwrap())
+                } else if let Ok(location) = fs::read_to_string(&redirect) {
+                    (format!("302 Found\r\nLocation: {location}"), Vec::new())
+                } else {
+                    ("404 Not Found".to_owned(), Vec::new())
+                };
+                let head = format!(
+                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+            }
+        });
+        Self { root, url }
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    /// Publish `files` as `repository`'s latest release, tagged `tag`, the way GitHub archives tags.
+    fn release(&self, repository: &str, tag: &str, files: &[(&str, &str)]) {
+        let name = repository.rsplit('/').next().unwrap();
+        let staging = self.path().join("staging");
+        let directory = format!("{name}-{}", tag.trim_start_matches('v'));
+        for (path, contents) in files {
+            write(&staging.join(&directory).join(path), contents);
+        }
+        let repository = self.path().join("site").join(repository);
+        let archive = repository.join(format!("archive/refs/tags/{tag}.tar.gz"));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        successful(
+            Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&staging)
+                .arg(&directory)
+                .output()
+                .unwrap(),
+        );
+        self.redirect_latest(&repository, &format!("releases/tag/{tag}"));
+    }
+
+    /// Redirect `releases/latest` under the site's `repository` directory to `location` beside it.
+    fn redirect_latest(&self, repository: &Path, location: &str) {
+        let relative = repository.strip_prefix(self.path().join("site")).unwrap();
+        let url = format!("{}/{}/{location}", self.url, relative.display());
+        write(&repository.join("releases/latest.redirect"), &url);
+    }
+}
+
+/// GitHub with a release of the Rust starter app, which depends on a local `laravel-rust` by path.
+fn github() -> GitHub {
+    let github = GitHub::new();
+    let framework = github.path().join("framework");
+    write(
+        &framework.join("Cargo.toml"),
+        "[package]\nname = \"laravel-rust\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(&framework.join("src/lib.rs"), "");
+    github.release(
+        "laravel/rust",
+        "v0.2.0",
         &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "--quiet",
-            "-m",
-            "Initial",
+            ("Cargo.toml", &rust_manifest(&framework)),
+            ("src/lib.rs", ""),
+            ("src/main.rs", RUST_MAIN),
+            (".env.example", "APP_NAME=Example\nAPP_KEY=\nREVERB_APP_KEY=\n"),
         ],
     );
+    github
 }
 
-/// `laravel new` with the fixture repositories, a fake `npm`, and a temporary home directory.
-fn new_command(repositories: &Path, parent: &Path) -> Command {
-    let bin = repositories.join("bin");
+fn rust_manifest(framework: &Path) -> String {
+    format!(
+        "[package]\nname = \"starter\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [lib]\nname = \"app\"\n\n\
+         [dependencies]\nlaravel-rust = {{ path = {:?}, features = [] }}\n",
+        framework.display().to_string()
+    )
+}
+
+/// `laravel new` against `github`, with a fake `npm` and a temporary home directory.
+fn new_command(github: &GitHub, parent: &Path) -> Command {
+    let bin = github.path().join("bin");
     write(&bin.join("npm"), "#!/bin/sh\nexit 0\n");
     #[cfg(unix)]
     {
@@ -118,17 +162,17 @@ fn new_command(repositories: &Path, parent: &Path) -> Command {
     let mut command = laravel(parent);
     command
         .arg("new")
-        .env("LARAVEL_CLI_REPOSITORIES", repositories)
-        .env("HOME", repositories.join("home"))
+        .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+        .env("HOME", github.path().join("home"))
         .env("PATH", path);
     command
 }
 
-fn created_app(repositories: &TempDir) -> PathBuf {
-    let parent = repositories.path().join("projects with spaces");
+fn created_app(github: &GitHub) -> PathBuf {
+    let parent = github.path().join("projects with spaces");
     fs::create_dir(&parent).unwrap();
     successful(
-        new_command(repositories.path(), &parent)
+        new_command(github, &parent)
             .args(["my-app", "--rust"])
             .output()
             .unwrap(),
@@ -137,12 +181,12 @@ fn created_app(repositories: &TempDir) -> PathBuf {
 }
 
 #[test]
-fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
-    let repositories = repositories();
-    let parent = repositories.path().join("projects with spaces");
+fn creates_rust_applications_from_the_starter_apps_latest_release() {
+    let github = github();
+    let parent = github.path().join("projects with spaces");
     fs::create_dir(&parent).unwrap();
     let output = successful(
-        new_command(repositories.path(), &parent)
+        new_command(&github, &parent)
             .args(["my-app", "--rust"])
             .output()
             .unwrap(),
@@ -167,18 +211,14 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
          Build something amazing!"
     );
 
-    let manifest = fs::read_to_string(app.join("Cargo.toml"))
-        .unwrap()
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap();
-    assert_eq!(manifest["package"]["name"].as_str(), Some("my-app"));
-    assert_eq!(manifest["lib"]["name"].as_str(), Some("app"));
-    let framework = PathBuf::from(manifest["dependencies"]["laravel-rust"]["path"].as_str().unwrap());
-    assert!(
-        framework.starts_with(repositories.path().join("home/.laravel/sources")),
-        "{framework:?}"
+    // Only the package name changes; the release's dependencies stay as they are...
+    let framework = github.path().join("framework");
+    assert_eq!(
+        fs::read_to_string(app.join("Cargo.toml")).unwrap(),
+        rust_manifest(&framework).replace("\"starter\"", "\"my-app\"")
     );
-    assert!(framework.join("Cargo.toml").is_file());
+    assert!(app.join("src/main.rs").is_file());
+    assert!(!github.path().join("home/.laravel/sources").exists());
 
     let env = fs::read_to_string(app.join(".env")).unwrap();
     let key = env.lines().nth(1).unwrap().strip_prefix("APP_KEY=base64:").unwrap();
@@ -192,29 +232,96 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
         !app.join(".git").exists(),
         "no Git repository, and no history from the starter app"
     );
+}
 
-    // A second application reuses the checkout of the same commits.
-    successful(
-        new_command(repositories.path(), &parent)
-            .args(["second", "--rust"])
+#[test]
+fn creates_go_applications_from_the_starter_apps_latest_release() {
+    let github = GitHub::new();
+    let framework = github.path().join("framework");
+    write(&framework.join("go.mod"), "module go.laravel.com\n\ngo 1.22\n");
+    write(&framework.join("laravel.go"), "package laravel\n");
+    let manifest = format!(
+        "module app\n\ngo 1.22\n\nrequire go.laravel.com v0.1.0\n\nreplace go.laravel.com => {}\n",
+        framework.display()
+    );
+    github.release(
+        "laravel/go",
+        "v0.1.0",
+        &[
+            ("go.mod", &manifest),
+            (
+                "main.go",
+                "package main\n\nimport _ \"go.laravel.com\"\n\nfunc main() {}\n",
+            ),
+            (".env.example", "APP_KEY=\n"),
+        ],
+    );
+    let output = successful(
+        new_command(&github, github.path())
+            .args(["my-app", "--go"])
             .output()
             .unwrap(),
     );
-    assert_eq!(
-        fs::read_dir(repositories.path().join("home/.laravel/sources"))
+    let app = github.path().join("my-app");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("https://laravel.com/go/docs"));
+    assert_eq!(fs::read_to_string(app.join("go.mod")).unwrap(), manifest);
+    assert!(app.join("app").is_file(), "the application is compiled");
+    assert!(!app.join(".git").exists(), "no Git repository");
+    assert!(
+        fs::read_to_string(app.join(".env"))
             .unwrap()
-            .count(),
-        1
+            .starts_with("APP_KEY=base64:")
     );
 }
 
 #[test]
+fn new_explains_starter_apps_without_a_release() {
+    let github = GitHub::new();
+    let parent = github.path();
+    let go = github.path().join("site/laravel/go");
+
+    // GitHub sends `releases/latest` to the release list when only prereleases or drafts exist...
+    github.redirect_latest(&go, "releases");
+    let output = new_command(&github, parent).args(["my-app", "--go"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).lines().last(),
+        Some(format!("`{}/laravel/go` has no stable release yet", github.url).as_str())
+    );
+    assert!(!parent.join("my-app").exists());
+
+    let output = new_command(&github, parent)
+        .args(["my-app", "--rust"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).lines().last(),
+        Some(format!("couldn't find `{}/laravel/rust` (HTTP 404)", github.url).as_str())
+    );
+
+    // A release whose archive is missing leaves no partial application behind...
+    github.redirect_latest(&go, "releases/tag/v0.1.0");
+    let output = new_command(&github, parent).args(["my-app", "--go"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "couldn't download `{}/laravel/go/archive/refs/tags/v0.1.0.tar.gz`",
+            github.url
+        )),
+        "{stderr}"
+    );
+    assert!(!parent.join("my-app").exists());
+}
+
+#[test]
 fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_without_a_terminal() {
-    let repositories = repositories();
-    let parent = repositories.path();
+    let github = github();
+    let parent = github.path();
     fs::create_dir(parent.join("existing")).unwrap();
     fs::write(parent.join("existing/keep"), "unchanged").unwrap();
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .args(["existing", "--rust"])
         .output()
         .unwrap();
@@ -222,7 +329,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
     assert_eq!(fs::read_to_string(parent.join("existing/keep")).unwrap(), "unchanged");
 
     assert!(
-        !new_command(parent, parent)
+        !new_command(&github, parent)
             .args(["../escape", "--rust"])
             .status()
             .unwrap()
@@ -230,7 +337,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
     );
     assert!(!parent.parent().unwrap().join("escape").exists());
 
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .arg("my-app")
         .stdin(Stdio::null())
         .output()
@@ -238,7 +345,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stderr, b"choose a language with `--php` or `--rust`\n");
 
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .args(["my-app", "--rust", "--react"])
         .output()
         .unwrap();
@@ -249,7 +356,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
     );
     assert!(!parent.join("my-app").exists());
 
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .args(["my-app", "--rust", "--go"])
         .output()
         .unwrap();
@@ -262,7 +369,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
     );
     assert!(!parent.join("my-app").exists());
 
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .args(["my-app", "--database", "sqlite", "--database", "mysql"])
         .output()
         .unwrap();
@@ -277,8 +384,8 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
 
 #[test]
 fn runs_rust_commands_from_subdirectories_without_cargo_output() {
-    let repositories = repositories();
-    let app = created_app(&repositories);
+    let github = github();
+    let app = created_app(&github);
     fs::create_dir(app.join("src/nested")).unwrap();
     let output = successful(
         laravel(&app.join("src/nested"))
@@ -397,8 +504,8 @@ fn runs_php_commands_through_artisan() {
 #[test]
 fn forwards_non_unicode_arguments_without_loss() {
     use std::os::unix::ffi::OsStringExt;
-    let repositories = repositories();
-    let app = created_app(&repositories);
+    let github = github();
+    let app = created_app(&github);
     let output = successful(
         laravel(&app)
             .arg(std::ffi::OsString::from_vec(vec![b'a', 0xff]))
@@ -438,9 +545,9 @@ fn cli_help_works_outside_an_application() {
 
 #[test]
 fn agents_get_one_line_of_json_instead_of_progress() {
-    let repositories = repositories();
-    let parent = repositories.path();
-    let output = new_command(parent, parent)
+    let github = github();
+    let parent = github.path();
+    let output = new_command(&github, parent)
         .args(["my-app", "--rust"])
         .env("AI_AGENT", "test-agent")
         .output()
@@ -452,7 +559,7 @@ fn agents_get_one_line_of_json_instead_of_progress() {
     assert_eq!(result["name"], "my-app");
     assert_eq!(result["directory"], parent.join("my-app").display().to_string());
 
-    let output = new_command(parent, parent)
+    let output = new_command(&github, parent)
         .args(["my-app", "--rust"])
         .env("AI_AGENT", "test-agent")
         .output()
