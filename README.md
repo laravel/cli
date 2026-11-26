@@ -1,107 +1,127 @@
 # Laravel CLI
 
-The `laravel` command creates Laravel for Rust and Laravel for Go applications and runs their console commands.
+The `laravel` CLI creates new Laravel applications for PHP, Rust, and Go, and runs their console commands from a single binary. Instead of switching between separate installers and build commands as you move across projects, you can use `laravel` to scaffold an application, start its development processes, and run its commands.
 
-## Install the CLI
+## Installing the CLI
 
-On macOS and Linux, run:
+Before you create a new application, install the `laravel` binary on your machine. On macOS and Linux, run the shell installer:
 
-```bash
+```shell
 curl -fsSL https://laravel.com/install.sh | sh
 ```
 
-On Windows, run this in PowerShell:
+On Windows, run the PowerShell installer instead:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://laravel.com/install.ps1 | iex"
 ```
 
-The installer downloads the `laravel` binary for your operating system and processor, then installs it in `~/.laravel/bin` (`%USERPROFILE%\.laravel\bin` on Windows) and adds that directory to your `PATH`. Open a new terminal afterward so the `PATH` change takes effect. To update the CLI, run the installer again.
+The installer downloads the binary for your operating system and architecture, places it in `~/.laravel/bin` (`%USERPROFILE%\.laravel\bin` on Windows), and puts that directory first on your `PATH`. Open a new terminal afterward so the `PATH` change takes effect. To update the CLI manually at any time, run the installer again.
 
-If you have Rust installed, you may install the CLI with Cargo instead:
+### Using the CLI alongside Laravel Herd
 
-```bash
-cargo install laravel-cli
+[Laravel Herd](https://herd.laravel.com) also ships a `laravel` command, and so does the older Composer-installed Laravel installer. Because this installer puts `~/.laravel/bin` first on your `PATH`, running `laravel` uses this CLI by default.
+
+To confirm that your shell finds the right binary, check its version in a new terminal:
+
+```shell
+laravel --version
 ```
 
-> [!NOTE]
-> The installer URLs and the `laravel-cli` crate aren't published yet. Until they are, install from a checkout with `cargo install --path . --locked`.
+The output should start with `Laravel CLI`. If you install Herd after the CLI, Herd's directory may appear ahead of `~/.laravel/bin` on your `PATH`. You can check the order of every `laravel` binary on your `PATH` by running `which -a laravel` on macOS and Linux, or `Get-Command laravel -All` in PowerShell on Windows.
 
-### Using the CLI alongside Herd
+If Herd's `laravel` appears first, move the line the installer added to your shell profile, such as `~/.zshrc`, below Herd's lines. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's directory in your user `Path` environment variable. Then open a new terminal. Herd's `php`, `composer`, and `herd` commands continue to work without any changes.
 
-[Laravel Herd](https://herd.laravel.com) and the Composer-installed Laravel installer also provide a `laravel` command. When several directories on your `PATH` hold a `laravel` command, your shell runs the one in the first directory. To see which one that is, run:
+## Creating an application
 
-```bash
-which -a laravel
-```
+When you are ready to start a new project, run `laravel new` followed by the directory name you want to create:
 
-On Windows, run `Get-Command laravel -All` in PowerShell instead.
-
-If Herd's `laravel` is listed first, its directory comes before `~/.laravel/bin` on your `PATH`. This happens when you install Herd after the CLI. On macOS, Herd adds its directory in `~/.zshrc` with a line under `# Herd injected PHP binary.`. Move the line the CLI's installer added, `. "$HOME/.config/laravel-cli/env.sh"`, below Herd's line, then open a new terminal. On Windows, the installer puts `%USERPROFILE%\.laravel\bin` first in your user `Path`. If Herd's `%USERPROFILE%\.config\herd\bin` is above it, open **Environment Variables**, edit your user `Path`, and move `%USERPROFILE%\.laravel\bin` to the top. In Git Bash, also remove any `alias laravel="laravel.bat"` line from your `.bashrc`.
-
-Herd keeps working as before. Its `php`, `composer`, and `herd` commands are unaffected, and you can still run Herd's `laravel` by its full path, such as `~/Library/Application\ Support/Herd/bin/laravel new` on macOS.
-
-## Create an application
-
-You need Git and Node.js, along with [Rust](https://rustup.rs) for a Laravel for Rust application or [Go](https://go.dev/dl) for a Laravel for Go application. To create an application, run `laravel new` with the name of its directory:
-
-```bash
+```shell
 laravel new example-app
 ```
 
-The CLI asks whether to use PHP, Rust, or Go. To skip the question, such as in a script, pass `--php`, `--rust`, or `--go`.
+The CLI asks whether you want to create a PHP, Rust, or Go application, and selects PHP by default. If you want to skip that prompt, such as in a script, you may pass `--php`, `--rust`, or `--go`:
 
-For PHP, the CLI asks the Laravel installer's questions about starter kits and authentication, and accepts its options, such as `--react`, `--livewire`, `--database`, `--phpunit`, and `--no-boost`. Passing any of those options picks PHP. PHP applications need PHP and Composer.
+```shell
+laravel new example-app --php
+laravel new example-app --rust
+laravel new example-app --go
+```
 
-When a coding agent runs `laravel new`, the CLI asks no questions and prints one line of JSON with the result. If it fails, the JSON includes the error and the path to a log of the installation. When a newer CLI is released, `laravel new` says so and offers to update first.
+Once the installation finishes, the CLI prints the commands to start your local development environment along with a link to the documentation for the language you chose:
 
-For Rust and Go, the CLI downloads the starter application, creates its `.env` file with a new application key, initializes a Git repository, installs the npm dependencies, and compiles the application, so its first command starts right away.
+- [Laravel for PHP documentation](https://laravel.com/php/docs)
+- [Laravel for Rust documentation](https://laravel.com/rust/docs)
+- [Laravel for Go documentation](https://laravel.com/go/docs)
 
-Then start the development server:
+### PHP applications
 
-```bash
+Creating a PHP application requires PHP with its standard extensions, Composer, and Node.js (unless you pass `--no-node`).
+
+When you choose PHP, the CLI asks the classic Laravel installer's questions about starter kits, your frontend stack (Blade, React, Svelte, Vue, or Livewire), authentication (Laravel's built-in authentication or WorkOS), and teams support. You may also pass options directly to skip the prompts, such as `--react`, `--livewire`, `--database`, `--phpunit`, `--workos`, `--teams`, or `--no-boost`. Passing any PHP-only option selects PHP automatically without asking which language you want. Run `laravel new --help` to see every available option.
+
+### Rust and Go applications
+
+Creating a Rust or Go application requires Git and Node.js, along with [Rust](https://rustup.rs) for Laravel for Rust or [Go](https://go.dev/dl) for Laravel for Go.
+
+For either language, the CLI downloads the starter application, creates `.env` with a new application key, initializes a Git repository, installs npm dependencies, and compiles the application so your first command runs right away.
+
+> [!NOTE]
+> During the alpha, `laravel new` clones the Rust and Go starter applications and framework repositories from their `0.x` branches on GitHub using your Git credentials. If cloning fails, check that Git can read those repositories, such as by running `gh auth setup-git`. The CLI caches framework checkouts in `~/.laravel/sources` and points your application's `Cargo.toml` or `go.mod` at them, so do not delete a checkout that an existing application still uses.
+
+### Coding agents and automatic updates
+
+Both agent mode and update notices work across PHP, Rust, and Go.
+
+When a coding agent runs `laravel new`, the CLI detects the agent's environment, skips all interactive prompts, writes installation progress to a log file, and prints a single line of JSON reporting whether the installation succeeded and where the application was created. If the installation fails, that JSON includes the error message, the log file path, and the tail of the log. Because agent mode asks no questions, pass `--php`, `--rust`, or `--go` alongside the application name.
+
+When you run `laravel new`, the CLI checks once a day whether a newer release is available on GitHub. If one exists, the CLI prints a notice and, in an interactive terminal, offers to update itself before creating your application.
+
+## Running application commands
+
+After creating an application, you can run its console commands through `laravel` from the application's root directory or any directory inside it:
+
+```shell
+laravel route:list
+laravel route:list --json
+laravel help route:list
+laravel list
+```
+
+The CLI locates the nearest PHP, Rust, or Go Laravel application and runs the command there:
+
+- In a PHP application, `laravel <command>` runs `php artisan <command>`.
+- In a Rust or Go application, the CLI builds the application quietly before running the command. Compiler output appears only when the build fails, and a spinner appears only when the build takes longer than a second.
+
+Commands preserve their standard input, standard output, and exit status.
+
+### Starting the development server
+
+To start your application's local development processes, run `laravel dev` from inside the application:
+
+```shell
 cd example-app
 laravel dev
 ```
 
-> [!NOTE]
-> During the alpha, `laravel new` clones the starter application and frameworks from their `0.x` branches on GitHub with your Git credentials. If a download fails, check that Git can read the repositories, such as with `gh auth setup-git`. The CLI keeps the framework checkouts in `~/.laravel/sources`, one directory for each set of commits, and the application's `Cargo.toml` or `go.mod` points at them. Don't delete a checkout that an application still uses.
+In a PHP application, `laravel dev` runs `composer run dev`. In a Rust or Go application, it runs `npm run dev`.
 
-## Run application commands
+Because the CLI reserves `new` and `dev`, along with `--help` and `--version`, prefix an application command with `--` if it shares one of those names:
 
-From your application's directory, or any directory inside it, run the application's console commands through `laravel`:
-
-```bash
-laravel route:list
-laravel route:list --json
-laravel help route:list
-laravel inspire
+```shell
+laravel -- dev
+laravel -- --help
 ```
 
-In a PHP application, `laravel route:list` runs `php artisan route:list`. In a Rust or Go application, the CLI compiles the application before each command and shows compiler output only when the build fails. A build that takes longer than a second shows a spinner, which disappears once the command starts. Commands keep their input, output, and exit status.
+## Development and releases
 
-`laravel dev` runs the application's `npm run dev` script, or `composer run dev` in a PHP application, which starts the server, the queue worker, and Vite. The CLI reserves `new` and `dev`. To run application commands with those names, put `--` first, as in `laravel -- dev`. Use `laravel --help` for the CLI's help and `laravel -- --help` for the application's command list.
+If you are contributing to the CLI itself, run the test suite and Clippy before pushing changes:
 
-## Releases
-
-Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). Pushing a version tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds the binaries for each platform and publishes them, their checksums, and the shell and PowerShell installers to a GitHub release. Run `dist plan` to preview a release.
-
-| Platform | Target |
-| --- | --- |
-| macOS, Apple silicon | `aarch64-apple-darwin` |
-| macOS, Intel | `x86_64-apple-darwin` |
-| Linux, x64 | `x86_64-unknown-linux-gnu`, or `x86_64-unknown-linux-musl` without glibc |
-| Linux, ARM64 | `aarch64-unknown-linux-gnu` |
-| Windows, x64 | `x86_64-pc-windows-msvc` |
-| Windows, ARM64 | `aarch64-pc-windows-msvc` |
-
-`https://laravel.com/install.sh` and `install.ps1` should redirect to the latest release's `laravel-cli-installer.sh` and `laravel-cli-installer.ps1`.
-
-## Development
-
-```bash
+```shell
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The tests need Git, Cargo, and Go. They create applications from local Git repositories by setting `LARAVEL_CLI_REPOSITORIES`, which replaces `https://github.com` in the repository URLs.
+Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). To publish a new release, bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit both files, push `main`, and push a matching version tag such as `v0.3.0`. Pushing the tag triggers `.github/workflows/release.yml`, which builds binaries for macOS, Linux, and Windows and publishes them with checksums and the shell and PowerShell installers to a GitHub release. You may run `dist plan` to preview a release locally.
+
+To learn more about the repository layout, module responsibilities, and test setup, read [AGENTS.md](AGENTS.md).
