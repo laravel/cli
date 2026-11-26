@@ -50,10 +50,6 @@ impl Stack {
                     branch: "0.x",
                 },
                 Source {
-                    repository: "laravel/rust-package",
-                    branch: "main",
-                },
-                Source {
                     repository: "inertiajs/inertia-laravel-rust",
                     branch: "0.x",
                 },
@@ -208,20 +204,15 @@ fn scaffold(name: &str, stack: Stack, sources: &Path, destination: &Path) -> Res
             );
             let mut manifest = fs::read_to_string(&path)?.parse::<DocumentMut>()?;
             manifest["package"]["name"] = toml_edit::value(name);
-            for (dependency, directory) in [
-                ("laravel-rust", "rust-framework"),
-                ("laravel-rust-package", "rust-package"),
-            ] {
-                let path = sources.join(directory);
-                let path = path
-                    .to_str()
-                    .context("your home directory's path must be valid Unicode")?;
-                ensure!(
-                    manifest["dependencies"][dependency].get("path").is_some(),
-                    "the starter app has no path dependency on `{dependency}`"
-                );
-                manifest["dependencies"][dependency]["path"] = toml_edit::value(path);
-            }
+            let framework = sources.join("rust-framework");
+            let framework = framework
+                .to_str()
+                .context("your home directory's path must be valid Unicode")?;
+            ensure!(
+                manifest["dependencies"]["laravel-rust"].get("path").is_some(),
+                "the starter app has no path dependency on `laravel-rust`"
+            );
+            manifest["dependencies"]["laravel-rust"]["path"] = toml_edit::value(framework);
             fs::write(&path, manifest.to_string())?;
         }
         Stack::Go => {

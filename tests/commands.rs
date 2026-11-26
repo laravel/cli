@@ -44,12 +44,11 @@ fn main() {
 "#;
 
 /// Repositories laid out like github.com: the Rust starter app on `0.x`, and the framework
-/// and package it depends on by sibling path.
+/// it depends on by sibling path.
 fn repositories() -> TempDir {
     let root = TempDir::new().unwrap();
     for (repository, package, branch) in [
         ("laravel/rust-framework", "laravel-rust", "0.x"),
-        ("laravel/rust-package", "laravel-rust-package", "main"),
         ("inertiajs/inertia-laravel-rust", "inertia-laravel-rust", "0.x"),
         ("laravel/vite-rust", "laravel-vite-rust", "0.x"),
     ] {
@@ -73,7 +72,6 @@ edition = "2024"
 name = "app"
 [dependencies]
 laravel-rust = { path = "../rust-framework", features = [] }
-laravel-rust-package = { path = "../rust-package" }
 "#,
     );
     write(&app.join("src/lib.rs"), "");
@@ -176,17 +174,11 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
     assert_eq!(manifest["package"]["name"].as_str(), Some("my-app"));
     assert_eq!(manifest["lib"]["name"].as_str(), Some("app"));
     let framework = PathBuf::from(manifest["dependencies"]["laravel-rust"]["path"].as_str().unwrap());
-    let package = PathBuf::from(
-        manifest["dependencies"]["laravel-rust-package"]["path"]
-            .as_str()
-            .unwrap(),
-    );
     assert!(
         framework.starts_with(repositories.path().join("home/.laravel/sources")),
         "{framework:?}"
     );
-    assert_eq!(framework.parent(), package.parent());
-    assert!(framework.join("Cargo.toml").is_file() && package.join("Cargo.toml").is_file());
+    assert!(framework.join("Cargo.toml").is_file());
 
     let env = fs::read_to_string(app.join(".env")).unwrap();
     let key = env.lines().nth(1).unwrap().strip_prefix("APP_KEY=base64:").unwrap();
