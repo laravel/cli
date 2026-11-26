@@ -6,6 +6,8 @@ rust-version = "1.99"
 description = "Create Laravel applications and run their commands"
 license = "MIT"
 repository = "https://github.com/laravel/cli"
+# GitHub releases distribute the CLI, so it isn't published to crates.io.
+publish = false
 
 [[bin]]
 name = "laravel"
@@ -36,3 +38,7 @@ codegen-units = 1
 # The profile `dist` builds release binaries with.
 [profile.dist]
 inherits = "release"
+
+# dist skips packages that aren't published unless they opt in.
+[package.metadata.dist]
+dist = true
