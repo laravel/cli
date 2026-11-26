@@ -64,7 +64,7 @@ When you choose PHP, the CLI asks the classic Laravel installer's questions abou
 
 Creating a Rust or Go application requires Node.js, along with [Rust](https://rustup.rs) for Laravel for Rust or [Go](https://go.dev/dl) for Laravel for Go.
 
-For either language, the CLI downloads the latest stable release of the starter application from GitHub, creates `.env` with a new application key, installs npm dependencies, and compiles the application so your first command runs right away. Your application then gets the framework from crates.io or the Go module proxy, like any other dependency.
+For either language, the CLI downloads the latest stable release of the starter application from GitHub, creates `.env` with a new application key, installs npm dependencies, and compiles the application.
 
 ### Coding agents and automatic updates
 
