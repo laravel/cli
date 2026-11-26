@@ -232,10 +232,7 @@ fn scaffold(name: &str, stack: Stack, sources: &Path, destination: &Path) -> Res
     let example =
         fs::read_to_string(destination.join(".env.example")).context("the starter app has no `.env.example`")?;
     fs::write(destination.join(".env"), with_key(&example)?)?;
-    succeed(
-        Command::new("git").args(["init", "--quiet"]).current_dir(destination),
-        "couldn't initialize a Git repository",
-    )
+    Ok(())
 }
 
 /// `.env.example` with a new `APP_KEY`, in the form `key:generate` writes.

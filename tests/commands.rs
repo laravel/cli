@@ -188,10 +188,9 @@ fn creates_rust_applications_from_the_starter_app_and_framework_checkouts() {
         [env.lines().next(), env.lines().nth(2)],
         [Some("APP_NAME=Example"), Some("REVERB_APP_KEY=")]
     );
-    assert!(app.join(".git").is_dir());
     assert!(
-        fs::read_dir(app.join(".git/refs/heads")).unwrap().next().is_none(),
-        "the history isn't copied"
+        !app.join(".git").exists(),
+        "no Git repository, and no history from the starter app"
     );
 
     // A second application reuses the checkout of the same commits.
