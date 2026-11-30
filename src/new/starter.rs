@@ -1,18 +1,14 @@
-//! `laravel new` for Rust and Go: create an application from the starter app on GitHub.
-//!
-//! Until the frameworks are published, applications depend on framework checkouts by path. Each
-//! checkout lives in `~/.laravel/sources/<stack>-<commits>`, keyed by the commits it holds, so
-//! creating a newer application never changes the framework an older one builds against.
+//! `laravel new` for Rust and Go: create an application from the starter app's latest release on GitHub.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use toml_edit::DocumentMut;
 
-use crate::{project, run, style};
+use crate::{project, run, style, update};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stack {
@@ -20,69 +16,24 @@ pub enum Stack {
     Go,
 }
 
-/// A repository under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
-struct Source {
-    /// The owner and name, such as `laravel/rust`.
-    repository: &'static str,
-    branch: &'static str,
-}
-
 impl Stack {
-    const fn skeleton(self) -> Source {
-        match self {
-            Self::Rust => Source {
-                repository: "laravel/rust",
-                branch: "0.x",
-            },
-            Self::Go => Source {
-                repository: "laravel/go",
-                branch: "0.x",
-            },
-        }
-    }
-
-    /// The checkouts the application's manifest points at.
-    const fn frameworks(self) -> &'static [Source] {
-        match self {
-            Self::Rust => &[
-                Source {
-                    repository: "laravel/rust-framework",
-                    branch: "0.x",
-                },
-                Source {
-                    repository: "inertiajs/inertia-laravel-rust",
-                    branch: "0.x",
-                },
-                Source {
-                    repository: "laravel/vite-rust",
-                    branch: "0.x",
-                },
-            ],
-            Self::Go => &[Source {
-                repository: "laravel/go-framework",
-                branch: "0.x",
-            }],
-        }
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Rust => "rust",
-            Self::Go => "go",
-        }
+    /// The starter app's repository under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
+    fn repository(self) -> String {
+        let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
+        let repository = match self {
+            Self::Rust => "laravel/rust",
+            Self::Go => "laravel/go",
+        };
+        format!("{}/{repository}", base.trim_end_matches('/'))
     }
 
     /// The tools creating and running the application need, with where to get each.
-    const fn tools(self) -> [(&'static str, &'static str); 3] {
+    const fn tools(self) -> [(&'static str, &'static str); 2] {
         let compiler = match self {
             Self::Rust => ("cargo", "install Rust from https://rustup.rs"),
             Self::Go => ("go", "install Go from https://go.dev/dl"),
         };
-        [
-            ("git", "install Git from https://git-scm.com"),
-            compiler,
-            ("npm", "install Node.js from https://nodejs.org"),
-        ]
+        [compiler, ("npm", "install Node.js from https://nodejs.org")]
     }
 }
 
@@ -117,9 +68,17 @@ pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
     }
 
     style::task("Downloading the starter app...", "Starter app downloaded", || {
-        let sources = checkout_frameworks(stack)?;
-        let result = scaffold(name, stack, &sources, &destination);
-        if result.is_err() && destination.exists() {
+        let repository = stack.repository();
+        let tag = update::latest_release(&repository, 30)?
+            .with_context(|| format!("`{repository}` has no stable release yet"))?;
+        fs::create_dir(&destination).with_context(|| format!("couldn't create `{}`", destination.display()))?;
+        let result = scaffold(
+            name,
+            stack,
+            &format!("{repository}/archive/refs/tags/{tag}.tar.gz"),
+            &destination,
+        );
+        if result.is_err() {
             let _ = fs::remove_dir_all(&destination);
         }
         result
@@ -148,90 +107,57 @@ pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
     Ok(destination)
 }
 
-/// The directory holding the framework checkouts at their branches' current commits.
-fn checkout_frameworks(stack: Stack) -> Result<PathBuf> {
-    let mut key = stack.name().to_owned();
-    for source in stack.frameworks() {
-        let output = git(
-            Command::new("git").args(["ls-remote", &url(source), &format!("refs/heads/{}", source.branch)]),
-            source,
-        )?;
-        let commit = String::from_utf8_lossy(&output)
-            .split_whitespace()
-            .next()
-            .map(str::to_owned);
-        let commit = commit.with_context(|| format!("`{}` has no `{}` branch", url(source), source.branch))?;
-        key.push('-');
-        key.push_str(&commit[..commit.len().min(12)]);
-    }
+/// Unpack the starter app's `archive` into `destination` and name the application `name`.
+fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path) -> Result<()> {
+    download(archive, destination)?;
 
-    let sources = std::env::home_dir()
-        .context("couldn't find your home directory")?
-        .join(".laravel/sources");
-    let checkout = sources.join(&key);
-    if checkout.is_dir() {
-        return Ok(checkout);
-    }
-    fs::create_dir_all(&sources).with_context(|| format!("couldn't create `{}`", sources.display()))?;
-    let partial = sources.join(format!(".{key}-{}", std::process::id()));
-    let result = (|| {
-        for source in stack.frameworks() {
-            clone(source, &partial.join(source.directory()))?;
-        }
-        match fs::rename(&partial, &checkout) {
-            // Another `laravel new` finished the same checkout first...
-            Err(_) if checkout.is_dir() => Ok(()),
-            result => result.with_context(|| format!("couldn't create `{}`", checkout.display())),
-        }
-    })();
-    if partial.exists() {
-        let _ = fs::remove_dir_all(&partial);
-    }
-    result.map(|()| checkout)
-}
-
-/// Copy the starter app into `destination` and point it at the checkouts in `sources`.
-fn scaffold(name: &str, stack: Stack, sources: &Path, destination: &Path) -> Result<()> {
-    clone(&stack.skeleton(), destination)?;
-    fs::remove_dir_all(destination.join(".git"))?;
-
-    match stack {
-        Stack::Rust => {
-            let path = destination.join("Cargo.toml");
-            ensure!(
-                project::is_rust_app(&path)?,
-                "the starter app isn't a Laravel Rust application"
-            );
-            let mut manifest = fs::read_to_string(&path)?.parse::<DocumentMut>()?;
-            manifest["package"]["name"] = toml_edit::value(name);
-            // A starter that already depends on `laravel-rust` from crates.io keeps that dependency.
-            if manifest["dependencies"]["laravel-rust"].get("path").is_some() {
-                let framework = sources.join("rust-framework");
-                let framework = framework
-                    .to_str()
-                    .context("your home directory's path must be valid Unicode")?;
-                manifest["dependencies"]["laravel-rust"]["path"] = toml_edit::value(framework);
-            }
-            fs::write(&path, manifest.to_string())?;
-        }
-        Stack::Go => {
-            let framework = sources.join("go-framework");
-            let mut edit = Command::new(run::program("go"));
-            edit.arg("mod").arg("edit").arg({
-                let mut replace = std::ffi::OsString::from("-replace=go.laravel.com=");
-                replace.push(&framework);
-                replace
-            });
-            succeed(
-                edit.current_dir(destination),
-                "couldn't point the application at the framework",
-            )?;
-        }
+    if stack == Stack::Rust {
+        let path = destination.join("Cargo.toml");
+        ensure!(
+            project::is_rust_app(&path)?,
+            "the starter app isn't a Laravel Rust application"
+        );
+        let mut manifest = fs::read_to_string(&path)?.parse::<DocumentMut>()?;
+        manifest["package"]["name"] = toml_edit::value(name);
+        fs::write(&path, manifest.to_string())?;
     }
 
     let example =
         fs::read_to_string(destination.join(".env.example")).context("the starter app has no `.env.example`")?;
     fs::write(destination.join(".env"), with_key(&example)?)?;
+    Ok(())
+}
+
+/// Extract the `.tar.gz` at `archive` into `destination`, without the archive's top directory.
+fn download(archive: &str, destination: &Path) -> Result<()> {
+    let mut curl = Command::new("curl")
+        .args(["-fsSL", "--connect-timeout", "30", archive])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("couldn't run `curl`")?;
+    let stdout = curl.stdout.take().context("couldn't read `curl`'s output")?;
+    let tar = Command::new("tar")
+        .args(["-xzf", "-", "--strip-components=1", "-C"])
+        .arg(destination)
+        .stdin(stdout)
+        .output();
+    let curl = curl.wait_with_output().context("couldn't run `curl`")?;
+
+    // A failed download also fails `tar`, so its error explains less...
+    if !curl.status.success() {
+        bail!(
+            "couldn't download `{archive}`\n{}",
+            String::from_utf8_lossy(&curl.stderr).trim()
+        );
+    }
+    let tar = tar.context("couldn't run `tar`")?;
+    if !tar.status.success() {
+        bail!(
+            "couldn't extract `{archive}`\n{}",
+            String::from_utf8_lossy(&tar.stderr).trim()
+        );
+    }
     Ok(())
 }
 
@@ -261,50 +187,6 @@ fn with_key(example: &str) -> Result<String> {
         env.push('\n');
     }
     Ok(env)
-}
-
-impl Source {
-    /// The checkout's directory, which the manifests' sibling paths name.
-    fn directory(&self) -> &'static str {
-        self.repository.rsplit('/').next().unwrap_or(self.repository)
-    }
-}
-
-fn url(source: &Source) -> String {
-    let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
-    format!("{}/{}", base.trim_end_matches('/'), source.repository)
-}
-
-fn clone(source: &Source, destination: &Path) -> Result<()> {
-    let mut command = Command::new("git");
-    command
-        .args([
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--branch",
-            source.branch,
-            &url(source),
-        ])
-        .arg(destination);
-    git(&mut command, source).map(drop)
-}
-
-/// Run Git without letting it prompt for credentials under a spinner.
-fn git(command: &mut Command, source: &Source) -> Result<Vec<u8>> {
-    let output = command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .context("couldn't run Git")?;
-    if !output.status.success() {
-        bail!(
-            "couldn't download `{}`; check that your Git credentials can read it, such as with `gh auth setup-git`\n{}",
-            url(source),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(output.stdout)
 }
 
 /// Run `command`, showing its output only when it fails.

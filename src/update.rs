@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 
 use crate::{prompt, run, style};
 
-const LATEST_RELEASE: &str = "https://github.com/laravel/cli-releases/releases/latest";
+/// The public repository the CLI's releases are published to.
+const REPOSITORY: &str = "https://github.com/laravel/cli-releases";
 
 /// Set while `laravel new` reruns itself after updating, so a failed update doesn't loop.
 const ATTEMPTED: &str = "LARAVEL_CLI_UPDATE_ATTEMPTED";
@@ -104,27 +105,10 @@ fn latest_version() -> Option<String> {
         return cached;
     }
 
-    // GitHub redirects the latest release to its tag, such as `.../releases/tag/v0.1.1`...
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let fetched = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "3",
-            "-o",
-            null,
-            "-w",
-            "%{redirect_url}",
-            LATEST_RELEASE,
-        ])
-        .output()
+    let fetched = latest_release(REPOSITORY, 3)
         .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            let location = String::from_utf8(output.stdout).ok()?;
-            let tag = location.trim().rsplit_once("/tag/")?.1;
-            Some(tag.trim_start_matches('v').to_owned())
-        })
+        .flatten()
+        .map(|tag| tag.trim_start_matches('v').to_owned())
         .filter(|version| !version.is_empty());
     match fetched {
         Some(version) => {
@@ -136,6 +120,40 @@ fn latest_version() -> Option<String> {
         }
         None => cached,
     }
+}
+
+/// The tag of the GitHub `repository`'s latest release, which skips drafts and prereleases, or
+/// `None` when it has no release. `max_time` limits the request in seconds.
+pub fn latest_release(repository: &str, max_time: u32) -> Result<Option<String>> {
+    // GitHub redirects the latest release to its tag, such as `.../releases/tag/v0.1.1`, and to
+    // `.../releases` when there's none...
+    let url = format!("{repository}/releases/latest");
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let output = Command::new("curl")
+        .args(["-sS", "--max-time", &max_time.to_string(), "-o", null])
+        .args(["-w", "%{http_code} %{redirect_url}", &url])
+        .output()
+        .context("couldn't run `curl`")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "couldn't reach `{url}`\n{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    let written = String::from_utf8_lossy(&output.stdout);
+    let (status, location) = written.split_once(' ').unwrap_or((&written, ""));
+    if let Some((_, tag)) = location
+        .trim()
+        .rsplit_once("/releases/tag/")
+        .filter(|(_, tag)| !tag.is_empty())
+    {
+        return Ok(Some(tag.to_owned()));
+    }
+    if status.starts_with('3') {
+        return Ok(None);
+    }
+    anyhow::bail!("couldn't find `{repository}` (HTTP {status})")
 }
 
 fn cache_path() -> Option<PathBuf> {

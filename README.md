@@ -62,12 +62,9 @@ When you choose PHP, the CLI asks the classic Laravel installer's questions abou
 
 ### Rust and Go applications
 
-Creating a Rust or Go application requires Git and Node.js, along with [Rust](https://rustup.rs) for Laravel for Rust or [Go](https://go.dev/dl) for Laravel for Go.
+Creating a Rust or Go application requires Node.js, along with [Rust](https://rustup.rs) for Laravel for Rust or [Go](https://go.dev/dl) for Laravel for Go.
 
-For either language, the CLI downloads the starter application, creates `.env` with a new application key, installs npm dependencies, and compiles the application so your first command runs right away.
-
-> [!NOTE]
-> During the alpha, `laravel new` clones the Rust and Go starter applications and framework repositories from their `0.x` branches on GitHub using your Git credentials. If cloning fails, check that Git can read those repositories, such as by running `gh auth setup-git`. The CLI caches framework checkouts in `~/.laravel/sources` and points your application's `Cargo.toml` or `go.mod` at them, so do not delete a checkout that an existing application still uses.
+For either language, the CLI downloads the latest stable release of the starter application from GitHub, creates `.env` with a new application key, installs npm dependencies, and compiles the application.
 
 ### Coding agents and automatic updates
 
