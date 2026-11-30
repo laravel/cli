@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 description = "Create Laravel applications and run their commands"
 license = "MIT"
-repository = "https://github.com/laravel/cli"
+repository = "https://github.com/laravel/cli-releases"
 # GitHub releases distribute the CLI, so it isn't published to crates.io.
 publish = false
 

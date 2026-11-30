@@ -122,6 +122,6 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). To publish a new release, bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit both files, push `main`, and push a matching version tag such as `v0.3.0`. Pushing the tag triggers `.github/workflows/release.yml`, which builds binaries for macOS, Linux, and Windows and publishes them with checksums and the shell and PowerShell installers to a GitHub release. You may run `dist plan` to preview a release locally.
+Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). To publish a new release, bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit both files, push `main`, and push a matching version tag such as `v0.3.0`. Pushing the tag triggers `.github/workflows/release.yml`, which builds binaries for macOS, Linux, and Windows and publishes them with checksums and the shell and PowerShell installers to a GitHub release in the public [laravel/cli-releases](https://github.com/laravel/cli-releases) repository. The workflow needs a `GH_RELEASES_TOKEN` secret that can create releases there. You may run `dist plan` to preview a release locally.
 
 To learn more about the repository layout, module responsibilities, and test setup, read [AGENTS.md](AGENTS.md).
