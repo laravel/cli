@@ -236,7 +236,7 @@ fn new_refuses_existing_directories_and_unsafe_names_and_needs_a_language_withou
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stderr, b"choose a language with `--php`, `--rust`, or `--go`\n");
+    assert_eq!(output.stderr, b"choose a language with `--php` or `--rust`\n");
 
     let output = new_command(parent, parent)
         .args(["my-app", "--rust", "--react"])
