@@ -111,21 +111,53 @@ pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
 fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path) -> Result<()> {
     download(archive, destination)?;
 
-    if stack == Stack::Rust {
-        let path = destination.join("Cargo.toml");
-        ensure!(
-            project::is_rust_app(&path)?,
-            "the starter app isn't a Laravel Rust application"
-        );
-        let mut manifest = fs::read_to_string(&path)?.parse::<DocumentMut>()?;
-        manifest["package"]["name"] = toml_edit::value(name);
-        fs::write(&path, manifest.to_string())?;
+    match stack {
+        Stack::Rust => {
+            let path = destination.join("Cargo.toml");
+            ensure!(
+                project::is_rust_app(&path)?,
+                "the starter app isn't a Laravel Rust application"
+            );
+            let mut manifest = fs::read_to_string(&path)?.parse::<DocumentMut>()?;
+            manifest["package"]["name"] = toml_edit::value(name);
+            fs::write(&path, manifest.to_string())?;
+        }
+        // Cargo resolves the Rust starter's `laravel-rust` to its newest compatible release, but Go
+        // builds with the exact version `go.mod` requires, so ask Go for the newest compatible one...
+        Stack::Go => {
+            let query = fs::read_to_string(destination.join("go.mod"))
+                .ok()
+                .and_then(|manifest| compatible_framework(&manifest))
+                .context("the starter app isn't a Laravel Go application")?;
+            let module = format!("go.laravel.com@{query}");
+            let mut go = Command::new(run::program("go"));
+            go.args(["get", &module]).current_dir(destination);
+            succeed(&mut go, &format!("Go couldn't get `{module}`"))?;
+        }
     }
 
     let example =
         fs::read_to_string(destination.join(".env.example")).context("the starter app has no `.env.example`")?;
     fs::write(destination.join(".env"), with_key(&example)?)?;
     Ok(())
+}
+
+/// The `go get` version query for releases compatible with the `go.laravel.com` version that
+/// `manifest` (a `go.mod`) requires, by Cargo's rules: `v0.1` for `v0.1.0`, and `v1` for `v1.2.0`.
+fn compatible_framework(manifest: &str) -> Option<String> {
+    let version = manifest.lines().find_map(|line| {
+        let mut words = line.split_whitespace().skip_while(|word| *word == "require");
+        if words.next()? != "go.laravel.com" {
+            return None;
+        }
+        words.next()
+    })?;
+    let mut parts = version.split('.');
+    let major = parts.next()?;
+    Some(match major {
+        "v0" => format!("v0.{}", parts.next()?),
+        major => major.to_owned(),
+    })
 }
 
 /// Extract the `.tar.gz` at `archive` into `destination`, without the archive's top directory.

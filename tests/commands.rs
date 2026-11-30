@@ -256,6 +256,22 @@ fn creates_go_applications_from_the_starter_apps_latest_release() {
             (".env.example", "APP_KEY=\n"),
         ],
     );
+
+    // A fake `go` records `go get` and hands everything else to the real Go...
+    let go = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("go"))
+        .find(|go| go.is_file())
+        .unwrap();
+    let gets = github.path().join("go-get.log");
+    write(
+        &github.path().join("bin/go"),
+        &format!("#!/bin/sh\nif [ \"$1\" = get ]; then echo \"$PWD $*\" >> {gets:?}; exit 0; fi\nexec {go:?} \"$@\"\n"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(github.path().join("bin/go"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let output = successful(
         new_command(&github, github.path())
             .args(["my-app", "--go"])
@@ -264,6 +280,12 @@ fn creates_go_applications_from_the_starter_apps_latest_release() {
     );
     let app = github.path().join("my-app");
     assert!(String::from_utf8_lossy(&output.stderr).contains("https://laravel.com/go/docs"));
+
+    // The application gets the newest framework release compatible with the starter's...
+    assert_eq!(
+        fs::read_to_string(&gets).unwrap(),
+        format!("{} get go.laravel.com@v0.1\n", app.display())
+    );
     assert_eq!(fs::read_to_string(app.join("go.mod")).unwrap(), manifest);
     assert!(app.join("app").is_file(), "the application is compiled");
     assert!(!app.join(".git").exists(), "no Git repository");
