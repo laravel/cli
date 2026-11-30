@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::{prompt, run, style};
 
-const LATEST_RELEASE: &str = "https://github.com/laravel/cli/releases/latest";
+const LATEST_RELEASE: &str = "https://github.com/laravel/cli-releases/releases/latest";
 
 /// Set while `laravel new` reruns itself after updating, so a failed update doesn't loop.
 const ATTEMPTED: &str = "LARAVEL_CLI_UPDATE_ATTEMPTED";
