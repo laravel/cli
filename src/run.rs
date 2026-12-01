@@ -171,9 +171,8 @@ fn quietly(mut command: Command, progress: bool) -> std::io::Result<Output> {
     match receiver.recv_timeout(Duration::from_secs(1)) {
         Ok(output) => output,
         Err(_) => {
-            let spinner = (progress && std::io::stderr().is_terminal()).then(|| {
-                crate::style::transient_spinner("Compiling...")
-            });
+            let spinner =
+                (progress && std::io::stderr().is_terminal()).then(|| crate::style::transient_spinner("Compiling..."));
             let output = receiver.recv().map_err(std::io::Error::other);
             drop(spinner);
             output?

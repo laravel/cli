@@ -206,7 +206,9 @@ fn gutter(symbol: &str, content: &[String]) -> Vec<String> {
 
 /// The terminal's width, less a column of margin so nothing writes into the last cell.
 fn usable() -> usize {
-    let columns = console::Term::stderr().size_checked().map_or(80, |(_, columns)| columns as usize);
+    let columns = console::Term::stderr()
+        .size_checked()
+        .map_or(80, |(_, columns)| columns as usize);
     columns.saturating_sub(1).max(GUTTER + 1)
 }
 
@@ -305,11 +307,7 @@ fn code_spans(text: &str, tone: Option<Tone>) -> String {
 
 /// The longest word in `text`, which the measure grows to fit rather than break.
 fn longest_token(text: &str) -> usize {
-    text.lines()
-        .flat_map(tokens)
-        .map(text_width)
-        .max()
-        .unwrap_or_default()
+    text.lines().flat_map(tokens).map(text_width).max().unwrap_or_default()
 }
 
 /// laravel/installer's logo, which opens `laravel new`.
@@ -411,7 +409,14 @@ pub fn elapsed(duration: std::time::Duration) -> String {
 
 /// A box hung off the rail, with `title` in its top border and `footer` in its bottom one. The rail
 /// is the box's left edge, joined to its bottom border by `├──`.
-fn titled_box(symbol: &str, title: &str, title_tone: Option<Tone>, content: &[String], footer: &str, width: usize) -> Vec<String> {
+fn titled_box(
+    symbol: &str,
+    title: &str,
+    title_tone: Option<Tone>,
+    content: &[String],
+    footer: &str,
+    width: usize,
+) -> Vec<String> {
     let colors = Colors::stderr();
     let border = |text: &str| Tone::Rail.paint(text, colors);
     let title = match title_tone {
@@ -569,7 +574,11 @@ pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<
 pub fn transient_spinner(message: &str) -> TransientSpinner {
     let spinner = cliclack::spinner().with_template(&format!(
         "{{spinner{}}}  {{msg}}{SPINNER_BUFFER}",
-        if matches!(Colors::stderr(), Colors::Plain) { "" } else { ":.cyan" }
+        if matches!(Colors::stderr(), Colors::Plain) {
+            ""
+        } else {
+            ":.cyan"
+        }
     ));
     hide_cursor();
     spinner.start(message);
@@ -643,7 +652,13 @@ impl cliclack::Theme for Theme {
         text.to_owned()
     }
 
-    fn format_progress_with_state(&self, message: &str, _grouped: bool, _last: bool, _state: &cliclack::ThemeState) -> String {
+    fn format_progress_with_state(
+        &self,
+        message: &str,
+        _grouped: bool,
+        _last: bool,
+        _state: &cliclack::ThemeState,
+    ) -> String {
         message.to_owned()
     }
 
@@ -732,7 +747,10 @@ impl cliclack::Theme for Theme {
                 row(&format!("{}{dot}No", Tone::Muted.paint("○ Yes / ", colors)))
             }
             ThemeState::Submit => row(if confirm { "Yes" } else { "No" }),
-            ThemeState::Cancel => row(&self.input_style(state).apply_to(if confirm { "Yes" } else { "No" }).to_string()),
+            ThemeState::Cancel => row(&self
+                .input_style(state)
+                .apply_to(if confirm { "Yes" } else { "No" })
+                .to_string()),
         }
     }
 
@@ -751,7 +769,11 @@ impl cliclack::Theme for Theme {
                 let hint = if hint.is_empty() || text_width(hint) > room {
                     String::new()
                 } else {
-                    format!("{}{}", " ".repeat(room - text_width(hint)), Tone::Muted.paint(hint, colors))
+                    format!(
+                        "{}{}",
+                        " ".repeat(room - text_width(hint)),
+                        Tone::Muted.paint(hint, colors)
+                    )
                 };
                 row(&format!("{option}{hint}"))
             }

@@ -559,11 +559,9 @@ fn install_boost(directory: &Path) {
     // finds installed. Running `boost:install` again later changes them.
     let mut install = command(&run::program("php"), &["artisan", "boost:install", "--no-interaction"]);
     install.current_dir(directory);
-    if optional(style::task(
-        "Configuring Laravel Boost...",
-        "Boost configured",
-        || succeed(&mut install),
-    ))
+    if optional(style::task("Configuring Laravel Boost...", "Boost configured", || {
+        succeed(&mut install)
+    }))
     .is_some()
     {
         boost_summary(directory);
@@ -611,7 +609,10 @@ fn boost_rows(config: &serde_json::Value) -> Option<Vec<(&'static str, String)>>
         agents.join(", ")
     };
 
-    let skills = config.get("skills").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+    let skills = config
+        .get("skills")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
     let enabled = |key: &str| config.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     let installed: Vec<String> = [
         enabled("guidelines").then(|| "Guidelines".to_owned()),
