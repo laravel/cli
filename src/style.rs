@@ -340,19 +340,29 @@ pub fn error(message: impl Display) {
     note(Tone::Error, "✘", message);
 }
 
-/// A glyph in the rail and the message beside it, wrapped to the shared measure. Redirected output
-/// and `TERM=dumb` are plain text.
+/// A glyph in the rail and the message beside it. Redirected output and `TERM=dumb` are plain text.
 fn note(tone: Tone, symbol: &str, message: impl Display) {
     let message = message.to_string();
     if !styled() {
         line(format_args!("{message}"));
         return;
     }
-    let lines: Vec<String> = wrap(&message, measure_for(longest_token(&message)))
+    block(&gutter(
+        &tone.paint(symbol, Colors::stderr()),
+        &note_lines(tone, &message),
+    ));
+}
+
+/// The note's first line wrapped to the shared measure, then any detail lines verbatim, since
+/// output such as a compiler's diagnostics is laid out with spaces.
+fn note_lines(tone: Tone, message: &str) -> Vec<String> {
+    let (first, details) = message.split_once('\n').unwrap_or((message, ""));
+    let mut lines: Vec<String> = wrap(first, measure_for(longest_token(first)))
         .iter()
         .map(|line| code_spans(line, Some(tone)))
         .collect();
-    block(&gutter(&tone.paint(symbol, Colors::stderr()), &lines));
+    lines.extend(details.lines().map(str::to_owned));
+    lines
 }
 
 /// How long something took, as `12.3ms` or `1.25s`, matching the framework's durations.
@@ -742,5 +752,25 @@ mod tests {
         assert_eq!(code_spans("a `b` c", None), "a `b` c");
         assert_eq!(code_spans("a `b", None), "a `b");
         assert_eq!(code_spans("`a` `b", Some(Tone::Error)), "`a` `b");
+    }
+
+    #[test]
+    fn notes_keep_the_layout_of_detail_lines() {
+        let diagnostic = [
+            "error[E0308]: mismatched types",
+            " --> src/main.rs:8:22",
+            "  |",
+            "8 |     let total: u32 = \"not a number\";",
+            "  |                ---   ^^^^^^^^^^^^^^ expected `u32`, found `&str`",
+            "  |                |",
+            "  |                expected due to this",
+            "",
+            "For more information about this error, try `rustc --explain E0308`.",
+        ];
+        let message = format!("couldn't compile `/tmp/example-app`\n{}", diagnostic.join("\n"));
+
+        let mut expected = vec!["couldn't compile `/tmp/example-app`".to_owned()];
+        expected.extend(diagnostic.map(str::to_owned));
+        assert_eq!(note_lines(Tone::Error, &message), expected);
     }
 }
