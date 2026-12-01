@@ -312,17 +312,52 @@ fn longest_token(text: &str) -> usize {
         .unwrap_or_default()
 }
 
-/// The line that opens a command: a cyan block the width of its title, joined to the rail by `▐`.
+/// laravel/installer's logo, which opens `laravel new`.
+const LOGO: [&str; 6] = [
+    "██╗       █████╗  ██████╗   █████╗  ██╗   ██╗ ███████╗ ██╗",
+    "██║      ██╔══██╗ ██╔══██╗ ██╔══██╗ ██║   ██║ ██╔════╝ ██║",
+    "██║      ███████║ ██████╔╝ ███████║ ██║   ██║ █████╗   ██║",
+    "██║      ██╔══██║ ██╔══██╗ ██╔══██║ ╚██╗ ██╔╝ ██╔══╝   ██║",
+    "███████╗ ██║  ██║ ██║  ██║ ██║  ██║  ╚████╔╝  ███████╗ ███████╗",
+    "╚══════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝   ╚═══╝   ╚══════╝ ╚══════╝",
+];
+
+/// The installer's logo gradients, one 256-color shade per row, picked at random each run. The
+/// logo is the one place output leaves the 16 ANSI colors, since a gradient needs the shades.
+const GRADIENTS: [[u8; 6]; 8] = [
+    [196, 160, 124, 88, 52, 88],    // red
+    [250, 248, 245, 243, 240, 238], // gray
+    [81, 75, 69, 63, 57, 21],       // ocean
+    [213, 177, 141, 105, 69, 39],   // vaporwave
+    [214, 208, 202, 196, 160, 124], // sunset
+    [51, 50, 49, 48, 47, 41],       // aurora
+    [227, 221, 215, 209, 203, 197], // ember
+    [201, 165, 129, 93, 57, 21],    // cyberpunk
+];
+
+/// The block that opens a command: the logo in a random gradient, or in a terminal too narrow for
+/// it, `title` in a cyan block joined to the rail by `▐`.
 pub fn intro(title: &str) {
     if !styled() || continued() {
         return;
     }
     let colors = Colors::stderr();
-    block(&[format!(
-        "{}{}",
-        Tone::Accent.paint("▐", colors),
-        sgr("1;30;46", format!("  {title} "), colors)
-    )]);
+    let logo_width = LOGO.iter().map(|row| text_width(row)).max().unwrap_or_default();
+    if usable() - GUTTER < logo_width {
+        block(&[format!(
+            "{}{}",
+            Tone::Accent.paint("▐", colors),
+            sgr("1;30;46", format!("  {title} "), colors)
+        )]);
+        return;
+    }
+    let gradient = GRADIENTS[getrandom::u32().map_or(0, |random| random as usize % GRADIENTS.len())];
+    let rows: Vec<String> = LOGO
+        .iter()
+        .zip(gradient)
+        .map(|(row, shade)| sgr(&format!("38;5;{shade}"), row, colors))
+        .collect();
+    block(&gutter(&rail(), &rows));
 }
 
 /// Print a success message on stderr.
