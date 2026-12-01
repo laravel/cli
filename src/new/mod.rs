@@ -45,6 +45,7 @@ enum Language {
 /// agent mode's result.
 pub fn run(mut options: Options, interactive: bool, agent: bool, directory: &mut Option<PathBuf>) -> Result<()> {
     if !agent {
+        style::intro("New Laravel Application");
         update::check(interactive)?;
     }
 
@@ -136,7 +137,7 @@ fn ready(steps: &[String], docs_label: &str, docs: &str) {
     lines.extend([
         String::new(),
         format!("{} {docs_label}", style::bold("New to Laravel?", colors)),
-        Tone::Info.paint(docs, colors),
+        Tone::Accent.paint(docs, colors),
         String::new(),
         style::bold("Build something amazing!", colors),
     ]);

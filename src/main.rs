@@ -31,13 +31,15 @@ const EXAMPLES: [&str; 5] = [
 ];
 
 fn main() -> ExitCode {
-    match run() {
+    let code = match run() {
         Ok(code) => code,
         Err(error) => {
             style::error(format!("{error:#}"));
             ExitCode::FAILURE
         }
-    }
+    };
+    style::close();
+    code
 }
 
 /// The CLI help, laid out like the application's command listing.
@@ -208,10 +210,8 @@ fn run() -> Result<ExitCode> {
             let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
             return match new::run(options, interactive, false, &mut directory) {
                 Ok(()) => Ok(ExitCode::SUCCESS),
-                Err(error) if error.is::<prompt::Cancelled>() => {
-                    style::info("Command cancelled.");
-                    Ok(ExitCode::FAILURE)
-                }
+                // The cancelled prompt already says so.
+                Err(error) if error.is::<prompt::Cancelled>() => Ok(ExitCode::FAILURE),
                 Err(error) => Err(error),
             };
         }

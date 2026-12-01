@@ -36,10 +36,8 @@ pub fn check(interactive: bool) -> Result<()> {
          is {latest}."
     ));
     if !interactive || !prompt::confirm("Would you like to update now?", true)? {
-        eprintln!();
         return Ok(());
     }
-    eprintln!();
 
     style::task("Updating the Laravel CLI...", "CLI updated", install)?;
     // The installer puts the new CLI in `~/.laravel/bin`, which may not be first on `PATH`...
@@ -49,6 +47,7 @@ pub fn check(interactive: bool) -> Result<()> {
         .join(if cfg!(windows) { "laravel.exe" } else { "laravel" });
     let mut command = Command::new(installed);
     command.args(std::env::args_os().skip(1)).env(ATTEMPTED, "1");
+    style::hand_over(&mut command);
     run::replace(command).map(drop)
 }
 
