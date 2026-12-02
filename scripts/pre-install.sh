@@ -13,6 +13,9 @@ check_existing_laravel() {
     # Reinstalling or updating the Laravel CLI.
     case "$_existing" in
         */.laravel/bin/laravel) return 0 ;;
+        # A Windows command: WSL adds the Windows `Path` after Linux's `PATH`, and the installer puts
+        # the Laravel CLI ahead of both.
+        /mnt/[a-z]/*) return 0 ;;
     esac
     case "$("$_existing" --version </dev/null 2>/dev/null)" in
         "Laravel CLI "*) return 0 ;;

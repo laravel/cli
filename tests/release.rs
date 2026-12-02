@@ -29,9 +29,14 @@ mod pre_install {
     /// Runs the installer, with scripts/pre-install.sh added, with `PATH` holding only `laravel`
     /// at `path` (when given, printing `version`) and the system's tools.
     fn install(laravel: Option<(&str, &str)>) -> Output {
+        install_from(INSTALLER, laravel)
+    }
+
+    /// [`install`], with `source` as dist's installer.
+    fn install_from(source: &str, laravel: Option<(&str, &str)>) -> Output {
         let dir = tempfile::tempdir().unwrap();
         let installer = dir.path().join("installer.sh");
-        std::fs::write(&installer, INSTALLER).unwrap();
+        std::fs::write(&installer, source).unwrap();
         let added = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/add-pre-install.sh"))
             .arg(&installer)
             .status()
@@ -82,6 +87,18 @@ mod pre_install {
     fn installs_over_the_laravel_cli() {
         assert_installed(&install(Some(("bin/laravel", "Laravel CLI 0.3.0"))));
         assert_installed(&install(Some((".laravel/bin/laravel", "broken"))));
+    }
+
+    #[test]
+    fn installs_in_wsl_when_windows_has_another_laravel_command() {
+        // WSL adds the Windows `Path` to `PATH`. `/mnt/c` can't be created here, so this stands in for `command -v`.
+        let installer = INSTALLER.replacen(
+            "set -u\n",
+            "set -u\ncommand() {\n    echo /mnt/c/Users/me/AppData/Roaming/Composer/vendor/bin/laravel\n}\n",
+            1,
+        );
+
+        assert_installed(&install_from(&installer, None));
     }
 
     #[test]
