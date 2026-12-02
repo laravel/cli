@@ -65,17 +65,14 @@ mod pre_install {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "installed\n");
     }
 
-    fn assert_stopped(output: &Output, owner: &str, at: &str, fix: &str) {
+    fn assert_stopped(output: &Output, problem: &str, at: &str, fix: &str) {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(String::from_utf8_lossy(&output.stdout), "");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let (first, rest) = stderr.split_once('\n').unwrap();
-        assert!(
-            first.starts_with(&format!("{owner} is already installed at /")),
-            "{stderr}"
-        );
+        assert!(first.starts_with(&format!("{problem} at /")), "{stderr}");
         assert!(first.ends_with(&format!("{at}.")), "{stderr}");
-        assert_eq!(rest, format!("\n{fix}, then run this installer again.\n"));
+        assert_eq!(rest, format!("\n{fix}\n"));
     }
 
     #[test]
@@ -108,9 +105,22 @@ mod pre_install {
                 "Library/Application Support/Herd/bin/laravel",
                 "Laravel Installer 5.33.0",
             ))),
-            "Laravel Herd's `laravel` command",
+            "Laravel Herd's `laravel` command is already installed",
             "/Library/Application Support/Herd/bin/laravel",
-            "Update Laravel Herd to its latest version",
+            "Update Laravel Herd to its latest version, which includes the Laravel CLI.",
+        );
+    }
+
+    #[test]
+    fn stops_when_laravel_herd_provides_the_laravel_cli() {
+        assert_stopped(
+            &install(Some((
+                "Library/Application Support/Herd/bin/laravel",
+                "Laravel CLI 0.3.0",
+            ))),
+            "Laravel Herd already provides the Laravel CLI",
+            "/Library/Application Support/Herd/bin/laravel",
+            "To update it, update Laravel Herd to its latest version.",
         );
     }
 
@@ -118,9 +128,9 @@ mod pre_install {
     fn stops_for_the_composer_based_installer() {
         assert_stopped(
             &install(Some((".composer/vendor/bin/laravel", "Laravel Installer 5.33.0"))),
-            "The Composer-based Laravel installer",
+            "The Composer-based Laravel installer is already installed",
             "/.composer/vendor/bin/laravel",
-            "Remove it with `composer global remove laravel/installer`",
+            "Remove it with `composer global remove laravel/installer`, then run this installer again.",
         );
     }
 
@@ -128,9 +138,9 @@ mod pre_install {
     fn stops_for_another_laravel_command() {
         assert_stopped(
             &install(Some(("bin/laravel", "something else"))),
-            "Another `laravel` command",
+            "Another `laravel` command is already installed",
             "/bin/laravel",
-            "Remove it",
+            "Remove it, then run this installer again.",
         );
     }
 

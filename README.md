@@ -20,7 +20,7 @@ The installer downloads the binary for your operating system and architecture, p
 
 ### Using the CLI alongside Laravel Herd
 
-[Laravel Herd](https://herd.laravel.com) includes the Laravel CLI, so current versions of Herd need no separate installation. To confirm that your terminal runs the Laravel CLI, check its version:
+[Laravel Herd](https://herd.laravel.com) includes the Laravel CLI, so current versions of Herd need no separate installation. When Herd provides your `laravel` command, the macOS and Linux installer stops without installing anything, and updating Herd updates the CLI. To confirm that your terminal runs the Laravel CLI, check its version:
 
 ```shell
 laravel --version
