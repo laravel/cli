@@ -87,6 +87,7 @@ pub fn build_rust(root: &Path, progress: bool) -> Result<PathBuf> {
         .current_dir(root);
     let output = quietly(command, progress).context("couldn't run Cargo")?;
 
+    // Canonicalize both paths because Cargo may omit the Windows verbatim prefix...
     let manifest = root.join("Cargo.toml").canonicalize()?;
     let mut executables = Vec::new();
     let mut diagnostics = String::new();
@@ -96,10 +97,14 @@ pub fn build_rust(root: &Path, progress: bool) -> Result<PathBuf> {
         };
         match message["reason"].as_str() {
             Some("compiler-artifact")
-                if message["manifest_path"].as_str().map(Path::new) == Some(&manifest)
-                    && message["target"]["kind"]
-                        .as_array()
-                        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin")) =>
+                if message["target"]["kind"]
+                    .as_array()
+                    .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+                    && message["manifest_path"]
+                        .as_str()
+                        .and_then(|path| Path::new(path).canonicalize().ok())
+                        .as_ref()
+                        == Some(&manifest) =>
             {
                 executables.extend(message["executable"].as_str().map(PathBuf::from));
             }

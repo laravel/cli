@@ -434,6 +434,34 @@ fn runs_rust_commands_from_subdirectories_without_cargo_output() {
 }
 
 #[test]
+fn runs_rust_commands_when_cargo_reports_a_noncanonical_manifest_path() {
+    let root = TempDir::new().unwrap();
+    let framework = root.path().join("framework");
+    write(
+        &framework.join("Cargo.toml"),
+        "[package]\nname = \"laravel-rust\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(&framework.join("src/lib.rs"), "");
+
+    let app = root.path().join("app");
+    let manifest = app.join("Cargo.toml");
+    write(&manifest, &rust_manifest(&framework));
+    write(&app.join("src/lib.rs"), "");
+    write(&app.join("src/main.rs"), RUST_MAIN);
+
+    #[cfg(unix)]
+    {
+        // Cargo retains the symlink on Unix; on Windows its ordinary path omits the verbatim prefix...
+        let target = app.join("App.toml");
+        fs::rename(&manifest, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &manifest).unwrap();
+    }
+
+    let output = successful(laravel(&app).arg("route:list").output().unwrap());
+    assert_eq!(output.stdout, b"\"route:list\"\n");
+}
+
+#[test]
 fn runs_go_commands_with_the_application_exit_status() {
     let root = TempDir::new().unwrap();
     let app = root.path().join("app");
