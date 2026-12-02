@@ -16,6 +16,10 @@ const ATTEMPTED: &str = "LARAVEL_CLI_UPDATE_ATTEMPTED";
 
 /// Warn when a newer CLI is available and, in a terminal, offer to update and rerun the command.
 pub fn check(interactive: bool) -> Result<()> {
+    // Herd downloads new releases of its copy itself, and the installer stops rather than replace it.
+    if provided_by_herd() {
+        return Ok(());
+    }
     let current = env!("CARGO_PKG_VERSION");
     let Some(latest) = latest_version() else {
         return Ok(());
@@ -31,16 +35,10 @@ pub fn check(interactive: bool) -> Result<()> {
         ));
         return Ok(());
     }
-    let available = format!(
+    style::warn(format!(
         "A new version of the Laravel CLI is available. You have version {current} installed, the latest version \
          is {latest}."
-    );
-    if provided_by_herd() {
-        // The installer would leave Herd's copy, and so this notice, as they are...
-        style::warn(format!("{available} Update Laravel Herd to its latest version."));
-        return Ok(());
-    }
-    style::warn(available);
+    ));
     if !interactive || !prompt::confirm("Would you like to update now?", true)? {
         return Ok(());
     }
@@ -57,7 +55,7 @@ pub fn check(interactive: bool) -> Result<()> {
     run::replace(command).map(drop)
 }
 
-/// Whether this binary is the copy that Laravel Herd ships and updates.
+/// Whether this binary is the copy that Laravel Herd ships and keeps up to date.
 fn provided_by_herd() -> bool {
     std::env::current_exe().is_ok_and(|program| {
         program

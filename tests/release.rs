@@ -120,7 +120,7 @@ mod pre_install {
             ))),
             "Laravel Herd already provides the Laravel CLI",
             "/Library/Application Support/Herd/bin/laravel",
-            "To update it, update Laravel Herd to its latest version.",
+            "Laravel Herd keeps it up to date, so there is nothing to install.",
         );
     }
 

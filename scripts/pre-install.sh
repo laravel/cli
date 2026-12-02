@@ -24,12 +24,13 @@ check_existing_laravel() {
     local _problem
     local _fix
     case "$_existing" in
-        # Herd ships and updates its own copy, so a second one would only shadow it or go stale.
+        # Herd ships its own copy and downloads new releases itself, so a second one would only shadow it
+        # or go stale.
         */Herd/bin/laravel)
             case "$_version" in
                 "Laravel CLI "*)
                     _problem="Laravel Herd already provides the Laravel CLI"
-                    _fix="To update it, update Laravel Herd to its latest version."
+                    _fix="Laravel Herd keeps it up to date, so there is nothing to install."
                     ;;
                 *)
                     _problem="Laravel Herd's \`laravel\` command is already installed"
