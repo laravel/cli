@@ -18,8 +18,15 @@ targets = [
 # Install to ~/.laravel/bin and put it first on PATH, ahead of Composer's and Herd's `laravel`.
 install-path = "~/.laravel/bin"
 install-updater = false
+# Keep dist from regenerating release.yml, which has hand-added steps after `dist build --artifacts=global`:
+# scripts/style-installers.py styles both installers, and scripts/add-pre-install.sh adds scripts/pre-install.sh
+# to the shell installer. tests/release.rs fails if the pre-install step goes missing.
+allow-dirty = ["ci"]
 # Publish releases to the public laravel/cli-releases repository; this repository stays private.
 github-releases-repo = "laravel/cli-releases"
 source-tarball = false
-# release.yml runs scripts/style-installers.py after `dist build --artifacts=global`.
-allow-dirty = ["ci"]
+# .tar.gz rather than dist's default .tar.xz: minimal Linux images, such as Ubuntu's and Debian's, have no `xz`.
+unix-archive = ".tar.gz"
+# Ship only the license in each archive. The README describes Go, which launches after Rust.
+auto-includes = false
+include = ["LICENSE.md"]

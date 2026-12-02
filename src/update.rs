@@ -31,10 +31,16 @@ pub fn check(interactive: bool) -> Result<()> {
         ));
         return Ok(());
     }
-    style::warn(format!(
+    let available = format!(
         "A new version of the Laravel CLI is available. You have version {current} installed, the latest version \
          is {latest}."
-    ));
+    );
+    if provided_by_herd() {
+        // The installer would leave Herd's copy, and so this notice, as they are...
+        style::warn(format!("{available} Update Laravel Herd to its latest version."));
+        return Ok(());
+    }
+    style::warn(available);
     if !interactive || !prompt::confirm("Would you like to update now?", true)? {
         return Ok(());
     }
@@ -49,6 +55,16 @@ pub fn check(interactive: bool) -> Result<()> {
     command.args(std::env::args_os().skip(1)).env(ATTEMPTED, "1");
     style::hand_over(&mut command);
     run::replace(command).map(drop)
+}
+
+/// Whether this binary is the copy that Laravel Herd ships and updates.
+fn provided_by_herd() -> bool {
+    std::env::current_exe().is_ok_and(|program| {
+        program
+            .parent()
+            // `herd` on Windows...
+            .is_some_and(|directory| directory.ends_with("Herd/bin") || directory.ends_with("herd/bin"))
+    })
 }
 
 /// Run the one-line installer, which replaces this binary.

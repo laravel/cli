@@ -651,6 +651,36 @@ fn cli_help_works_outside_an_application() {
 }
 
 #[test]
+fn update_notice_says_to_update_herd_when_herd_provides_the_cli() {
+    let github = GitHub::new();
+    let home = github.path().join("home");
+    write(&home.join(".laravel/latest-version"), "99.0.0");
+    let notice = |program: &Path| {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_laravel"), program).unwrap();
+        let output = Command::new(program)
+            .current_dir(github.path())
+            .args(["new", "my-app", "--rust"])
+            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        stderr.lines().next().unwrap().to_owned()
+    };
+    let available = format!(
+        "A new version of the Laravel CLI is available. You have version {} installed, the latest version is 99.0.0.",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    assert_eq!(notice(&github.path().join(".laravel/bin/laravel")), available);
+    assert_eq!(
+        notice(&github.path().join("Library/Application Support/Herd/bin/laravel")),
+        format!("{available} Update Laravel Herd to its latest version.")
+    );
+}
+
+#[test]
 fn agents_get_one_line_of_json_instead_of_progress() {
     let github = github();
     let parent = github.path();
@@ -664,7 +694,9 @@ fn agents_get_one_line_of_json_instead_of_progress() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["success"], true);
     assert_eq!(result["name"], "my-app");
-    assert_eq!(result["directory"], parent.join("my-app").display().to_string());
+    // macOS's temporary directory is a symlink, and the CLI reports the resolved path...
+    let directory = parent.canonicalize().unwrap().join("my-app");
+    assert_eq!(result["directory"], directory.display().to_string());
 
     let output = new_command(&github, parent)
         .args(["my-app", "--rust"])

@@ -1,6 +1,6 @@
 # Laravel CLI
 
-This repository builds `laravel`, a single compiled binary that creates Laravel applications and runs their console commands. It supports three languages: Laravel for PHP, Laravel for Rust, and Laravel for Go. It replaces the classic `laravel/installer` Composer package. Users install it with `curl -fsSL https://laravel.com/install.sh | sh` (or `install.ps1` on Windows). laravel.com redirects those URLs to the installers attached to the latest GitHub release, and the installers put the binary in `~/.laravel/bin`.
+This repository builds `laravel`, a single compiled binary that creates Laravel applications and runs their console commands. It supports three languages: Laravel for PHP, Laravel for Rust, and Laravel for Go. It replaces the classic `laravel/installer` Composer package. Users install it with `curl -fsSL https://laravel.com/install.sh | sh` (or `install.ps1` on Windows). laravel.com redirects those URLs to the installers attached to the latest GitHub release, and the installers put the binary in `~/.laravel/bin`. dist generates the installers and can't run custom logic, so `release.yml` runs [scripts/add-pre-install.sh](scripts/add-pre-install.sh) to insert [scripts/pre-install.sh](scripts/pre-install.sh) into the shell installer: when the terminal already runs another `laravel` (Laravel Herd's or the Composer-based installer's), it stops before installing and says how to remove it.
 
 The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. It isn't published to crates.io.
 
@@ -17,7 +17,7 @@ The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. I
     - `laravel dev` runs `npm run dev`, or `composer run dev` for PHP. The CLI reserves `new` and `dev`, and `laravel -- <command>` reaches an application command with one of those names.
 - **Agent mode** ([src/agent.rs](src/agent.rs)): when laravel/agent-detector's environment variables say a coding agent is running `laravel new`, the CLI asks no questions, logs progress to a file, and prints one JSON line with the result.
 - **Install ping** ([src/new/mod.rs](src/new/mod.rs)): once `laravel new` has chosen a language and finished prompting, it sends a best-effort `GET` request to `https://laravel.com/new-install` (overridable via `LARAVEL_CLI_NEW_INSTALL_URL`) with `User-Agent: Laravel Installer`, `X-Language` (`php`, `rust`, or `go`), and `X-Agent` when a known coding agent is detected.
-- **Update notice** ([src/update.rs](src/update.rs)): `laravel new` checks the same `releases/latest` redirect for laravel/cli-releases (cached in `~/.laravel/latest-version`) and offers to reinstall through laravel.com/install.sh.
+- **Update notice** ([src/update.rs](src/update.rs)): `laravel new` checks the same `releases/latest` redirect for laravel/cli-releases (cached in `~/.laravel/latest-version`) and offers to reinstall through laravel.com/install.sh. When Laravel Herd provides the running binary, the notice says to update Herd instead.
 
 The other modules are [src/main.rs](src/main.rs) (argument dispatch, help, and clap error rewording), [src/prompt.rs](src/prompt.rs) (cliclack prompts and cancellation), and [src/style.rs](src/style.rs) (output that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework).
 
@@ -33,6 +33,8 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
+`.github/workflows/tests.yml` runs `cargo test` on pull requests and on pushes to `main`.
+
 `rust-toolchain.toml` pins the toolchain that release builds use. `rustfmt.toml` sets `max_width = 120`.
 
 The tests in [tests/commands.rs](tests/commands.rs) run the real binary. Tests that create applications serve starter releases and tag archives from a local HTTP server and point `LARAVEL_CLI_REPOSITORIES` at it instead of `https://github.com`. They also put a fake `npm` on `PATH` and use a temporary `HOME`. Go and PHP tests need `go` and `php` installed.
@@ -46,4 +48,4 @@ Releases are built with [dist](https://opensource.axo.dev/cargo-dist/) (configur
 1. Bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and commit both as `Release X.Y.Z`.
 2. Push `main`, then tag `vX.Y.Z` and push the tag.
 
-`.github/workflows/release.yml` builds the binaries and creates the GitHub release with the binaries, checksums, and shell and PowerShell installers (styled to match the CLI's spinner and status markers by [scripts/style-installers.py](scripts/style-installers.py)). Don't create the release by hand. Run `dist plan` to preview it.
+`.github/workflows/release.yml` builds the binaries and creates the GitHub release with the binaries, checksums, and shell and PowerShell installers. After `dist build`, the workflow styles both installers to match the CLI's spinner and status markers with [scripts/style-installers.py](scripts/style-installers.py), then adds [scripts/pre-install.sh](scripts/pre-install.sh) to the shell installer with [scripts/add-pre-install.sh](scripts/add-pre-install.sh). These hand-added steps are why `dist-workspace.toml` sets `allow-dirty` to keep dist from regenerating the workflow. Don't create the release by hand. Run `dist plan` to preview it.

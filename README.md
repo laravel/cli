@@ -20,17 +20,19 @@ The installer downloads the binary for your operating system and architecture, p
 
 ### Using the CLI alongside Laravel Herd
 
-[Laravel Herd](https://herd.laravel.com) also ships a `laravel` command, and so does the older Composer-installed Laravel installer. Because this installer puts `~/.laravel/bin` first on your `PATH`, running `laravel` uses this CLI by default.
-
-To confirm that your shell finds the right binary, check its version in a new terminal:
+[Laravel Herd](https://herd.laravel.com) includes the Laravel CLI, so current versions of Herd need no separate installation. To confirm that your terminal runs the Laravel CLI, check its version:
 
 ```shell
 laravel --version
 ```
 
-The output should start with `Laravel CLI`. If you install Herd after the CLI, Herd's directory may appear ahead of `~/.laravel/bin` on your `PATH`. You can check the order of every `laravel` binary on your `PATH` by running `which -a laravel` on macOS and Linux, or `Get-Command laravel -All` in PowerShell on Windows.
+The output should start with `Laravel CLI`. If it doesn't, your terminal runs another `laravel` command, and the macOS and Linux installer stops without installing anything:
 
-If Herd's `laravel` appears first, move the line the installer added to your shell profile, such as `~/.zshrc`, below Herd's lines. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's directory in your user `Path` environment variable. Then open a new terminal. Herd's `php`, `composer`, and `herd` commands continue to work without any changes.
+- If Herd provides the command, update Herd to its latest version.
+- If the Composer-based installer provides it, run `composer global remove laravel/installer`, then run the installer again.
+- If something else provides it, remove that command, then run the installer again.
+
+On Windows, the installer doesn't check for another `laravel` command. Run `Get-Command laravel -All` in PowerShell to list every `laravel` on your `Path`. To run this CLI first, move `%USERPROFILE%\.laravel\bin` to the top of your user `Path` environment variable, then open a new terminal.
 
 ## Creating an application
 
