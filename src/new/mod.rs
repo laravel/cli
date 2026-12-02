@@ -26,9 +26,7 @@ pub struct Options {
     #[arg(long, conflicts_with = "go")]
     rust: bool,
     /// Use Laravel for Go without asking
-    // Hidden until Laravel for Go launches, a day after Laravel for Rust. Unhide it, and add Go back to the
-    // language prompt and its error message in `language`.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     go: bool,
     #[command(flatten)]
     php_options: php::PhpOptions,
@@ -115,10 +113,14 @@ fn language(options: &Options, interactive: bool) -> Result<Language> {
         (true, _, _, None) => Ok(Language::Rust),
         (_, true, _, None) => Ok(Language::Go),
         (_, _, true, _) | (_, _, _, Some(_)) => Ok(Language::Php),
-        _ if !interactive => bail!("choose a language with `--php` or `--rust`"),
+        _ if !interactive => bail!("choose a language with `--php`, `--rust`, or `--go`"),
         _ => prompt::select(
             "Which language would you like to use?",
-            &[(Language::Php, "PHP", ""), (Language::Rust, "Rust", "")],
+            &[
+                (Language::Php, "PHP", ""),
+                (Language::Rust, "Rust", ""),
+                (Language::Go, "Go", ""),
+            ],
             Language::Php,
         ),
     }
