@@ -46,4 +46,4 @@ Releases are built with [dist](https://opensource.axo.dev/cargo-dist/) (configur
 1. Bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and commit both as `Release X.Y.Z`.
 2. Push `main`, then tag `vX.Y.Z` and push the tag.
 
-`.github/workflows/release.yml` builds the binaries and creates the GitHub release with the binaries, checksums, and shell and PowerShell installers. Don't create the release by hand. Run `dist plan` to preview it.
+`.github/workflows/release.yml` builds the binaries and creates the GitHub release with the binaries, checksums, and shell and PowerShell installers (styled to match the CLI's spinner and status markers by [scripts/style-installers.py](scripts/style-installers.py)). Don't create the release by hand. Run `dist plan` to preview it.

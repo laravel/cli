@@ -21,3 +21,5 @@ install-updater = false
 # Publish releases to the public laravel/cli-releases repository; this repository stays private.
 github-releases-repo = "laravel/cli-releases"
 source-tarball = false
+# release.yml runs scripts/style-installers.py after `dist build --artifacts=global`.
+allow-dirty = ["ci"]
