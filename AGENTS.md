@@ -16,6 +16,7 @@ The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. I
     - In a PHP app (`artisan` file plus `composer.json` requiring `laravel/framework`), it execs `php artisan <command>`.
     - `laravel dev` runs `npm run dev`, or `composer run dev` for PHP. The CLI reserves `new` and `dev`, and `laravel -- <command>` reaches an application command with one of those names.
 - **Agent mode** ([src/agent.rs](src/agent.rs)): when laravel/agent-detector's environment variables say a coding agent is running `laravel new`, the CLI asks no questions, logs progress to a file, and prints one JSON line with the result.
+- **Install ping** ([src/new/mod.rs](src/new/mod.rs)): once `laravel new` has chosen a language and finished prompting, it sends a best-effort `GET` request to `https://laravel.com/new-install` (overridable via `LARAVEL_CLI_NEW_INSTALL_URL`) with `User-Agent: Laravel Installer`, `X-Language` (`php`, `rust`, or `go`), and `X-Agent` when a known coding agent is detected.
 - **Update notice** ([src/update.rs](src/update.rs)): `laravel new` checks the same `releases/latest` redirect for laravel/cli-releases (cached in `~/.laravel/latest-version`) and offers to reinstall through laravel.com/install.sh.
 
 The other modules are [src/main.rs](src/main.rs) (argument dispatch, help, and clap error rewording), [src/prompt.rs](src/prompt.rs) (cliclack prompts and cancellation), and [src/style.rs](src/style.rs) (output that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework).

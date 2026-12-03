@@ -4,14 +4,19 @@ mod php;
 mod starter;
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use anyhow::{Result, bail};
 use clap::Parser;
 
+use crate::agent::Agent;
 use crate::style::{self, Colors, Tone};
 use crate::{prompt, update};
 
 pub use starter::Stack;
+
+/// The URL `laravel new` pings to record an application creation, matching laravel/installer.
+const NEW_INSTALL_URL: &str = "https://laravel.com/new-install";
 
 /// Create a Laravel application.
 #[derive(Parser)]
@@ -39,10 +44,25 @@ enum Language {
     Php,
 }
 
+impl Language {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Php => "php",
+            Self::Rust => "rust",
+            Self::Go => "go",
+        }
+    }
+}
+
 /// Create the application. `directory` holds the application's directory once it's known, for
 /// agent mode's result.
-pub fn run(mut options: Options, interactive: bool, agent: bool, directory: &mut Option<PathBuf>) -> Result<()> {
-    if !agent {
+pub fn run(
+    mut options: Options,
+    interactive: bool,
+    agent: Option<Agent>,
+    directory: &mut Option<PathBuf>,
+) -> Result<()> {
+    if agent.is_none() {
         style::intro("New Laravel Application");
         update::check(interactive)?;
     }
@@ -75,6 +95,10 @@ pub fn run(mut options: Options, interactive: bool, agent: bool, directory: &mut
                 Stack::Go
             };
             *directory = Some(std::env::current_dir()?.join(&name));
+            if let Some(problem) = starter::invalid_name(&name) {
+                bail!(problem);
+            }
+            ping_new_install(language, agent);
             starter::create(&name, stack)?;
             let docs = match stack {
                 Stack::Rust => "https://laravel.com/rust/docs",
@@ -96,11 +120,36 @@ pub fn run(mut options: Options, interactive: bool, agent: bool, directory: &mut
             }
             php::ask(&mut options.php_options, interactive)?;
             *directory = Some(php::installation_directory(&name)?);
+            ping_new_install(language, agent);
             let steps = php::create(&name, &options.php_options, interactive)?;
             ready(&steps, "Check out our documentation:", "https://laravel.com/php/docs");
         }
     }
     Ok(())
+}
+
+/// Ping `laravel.com/new-install` with the chosen language and any detected coding agent,
+/// ignoring errors so offline or failing requests never interrupt installation.
+fn ping_new_install(language: Language, agent: Option<Agent>) {
+    let url = std::env::var("LARAVEL_CLI_NEW_INSTALL_URL").unwrap_or_else(|_| NEW_INSTALL_URL.to_owned());
+    if url.is_empty() {
+        return;
+    }
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut command = Command::new("curl");
+    command
+        .args(["-s", "--max-time", "3", "-o", null])
+        .args(["-H", "User-Agent: Laravel Installer"])
+        .args(["-H", &format!("X-Language: {}", language.as_str())]);
+    if let Some(name) = agent.and_then(Agent::header) {
+        command.args(["-H", &format!("X-Agent: {name}")]);
+    }
+    let _ = command
+        .arg(&url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The language from `--rust`, `--go`, `--php`, or a PHP-only option, or the one the developer picks.

@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
@@ -163,6 +165,7 @@ fn new_command(github: &GitHub, parent: &Path) -> Command {
     command
         .arg("new")
         .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", "")
         .env("HOME", github.path().join("home"))
         .env("PATH", path);
     command
@@ -619,4 +622,188 @@ fn agents_get_one_line_of_json_instead_of_progress() {
     assert_eq!(result["success"], false);
     assert!(result["error"].as_str().unwrap().contains("already exists"), "{result}");
     assert!(std::path::Path::new(result["log"].as_str().unwrap()).is_file());
+}
+
+struct PingRequest {
+    line: String,
+    headers: HashMap<String, String>,
+}
+
+/// A local HTTP server that records each ping's request line and lowercased headers.
+struct PingServer {
+    url: String,
+    requests: Arc<Mutex<Vec<PingRequest>>>,
+}
+
+impl PingServer {
+    fn new(status: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/new-install", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap() == 0 {
+                    continue;
+                }
+                let mut headers = HashMap::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = trimmed.split_once(':') {
+                        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+                    }
+                }
+                recorded.lock().unwrap().push(PingRequest {
+                    line: request_line.trim().to_owned(),
+                    headers,
+                });
+                let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn take(&self) -> Vec<PingRequest> {
+        std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+}
+
+#[test]
+fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
+    let github = github();
+    let ping = PingServer::new("200 OK");
+    let parent = github.path();
+
+    // Rust without an agent: sends User-Agent and X-Language, omits X-Agent.
+    successful(
+        new_command(&github, parent)
+            .args(["rust-app", "--rust"])
+            .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+            .output()
+            .unwrap(),
+    );
+    let requests = ping.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].line, "GET /new-install HTTP/1.1");
+    assert_eq!(
+        requests[0].headers.get("user-agent").map(String::as_str),
+        Some("Laravel Installer")
+    );
+    assert_eq!(requests[0].headers.get("x-language").map(String::as_str), Some("rust"));
+    assert_eq!(requests[0].headers.get("x-agent"), None);
+
+    // Go under Claude Code: maps Claude to "Claude Code" and sends x-language: go.
+    let _ = new_command(&github, parent)
+        .args(["go-app", "--go"])
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    let requests = ping.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].headers.get("user-agent").map(String::as_str),
+        Some("Laravel Installer")
+    );
+    assert_eq!(requests[0].headers.get("x-language").map(String::as_str), Some("go"));
+    assert_eq!(
+        requests[0].headers.get("x-agent").map(String::as_str),
+        Some("Claude Code")
+    );
+
+    // PHP under Cursor: fake php/composer so ask() succeeds and ping runs before composer create-project.
+    let php_bin = github.path().join("php-bin");
+    write(
+        &php_bin.join("php"),
+        "#!/bin/sh\nprintf 'ctype\\nfilter\\nhash\\nmbstring\\nopenssl\\nsession\\ntokenizer\\n'\n",
+    );
+    write(&php_bin.join("composer"), "#!/bin/sh\nexit 0\n");
+    write(&php_bin.join("npm"), "#!/bin/sh\nexit 0\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for tool in ["php", "composer", "npm"] {
+            fs::set_permissions(php_bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let php_path = std::env::join_paths(
+        std::iter::once(php_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let _ = new_command(&github, parent)
+        .args(["php-app", "--php"])
+        .env("PATH", php_path)
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+        .env("CURSOR_AGENT", "1")
+        .output()
+        .unwrap();
+    let requests = ping.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].headers.get("user-agent").map(String::as_str),
+        Some("Laravel Installer")
+    );
+    assert_eq!(requests[0].headers.get("x-language").map(String::as_str), Some("php"));
+    assert_eq!(requests[0].headers.get("x-agent").map(String::as_str), Some("Cursor"));
+
+    // Unknown AI_AGENT enables agent mode without sending X-Agent.
+    successful(
+        new_command(&github, parent)
+            .args(["agent-app", "--rust"])
+            .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+            .env("AI_AGENT", "test-agent")
+            .output()
+            .unwrap(),
+    );
+    let requests = ping.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers.get("x-language").map(String::as_str), Some("rust"));
+    assert_eq!(requests[0].headers.get("x-agent"), None);
+
+    // Failures before creation don't send a ping.
+    let existing = new_command(&github, parent)
+        .args(["rust-app", "--rust"])
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+        .output()
+        .unwrap();
+    assert!(!existing.status.success());
+    let no_language = new_command(&github, parent)
+        .arg("other-app")
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", &ping.url)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!no_language.status.success());
+    assert!(ping.take().is_empty());
+
+    // A failing or unreachable ping endpoint never breaks `laravel new`.
+    let failing = PingServer::new("500 Internal Server Error");
+    successful(
+        new_command(&github, parent)
+            .args(["rust-500", "--rust"])
+            .env("LARAVEL_CLI_NEW_INSTALL_URL", &failing.url)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(failing.take().len(), 1);
+
+    let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_url = format!("http://{}/new-install", closed_listener.local_addr().unwrap());
+    drop(closed_listener);
+    successful(
+        new_command(&github, parent)
+            .args(["rust-offline", "--rust"])
+            .env("LARAVEL_CLI_NEW_INSTALL_URL", &closed_url)
+            .output()
+            .unwrap(),
+    );
 }

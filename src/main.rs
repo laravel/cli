@@ -195,10 +195,10 @@ fn run() -> Result<ExitCode> {
                 Err(code) => return Ok(code),
             };
             let mut directory = None;
-            if agent::detected() {
+            if let Some(detected) = agent::detect() {
                 // Agents get no questions, a log file, and one line of JSON with the result...
                 let log = agent::Log::open()?;
-                let result = new::run(options, false, true, &mut directory);
+                let result = new::run(options, false, Some(detected), &mut directory);
                 let code = if result.is_ok() {
                     ExitCode::SUCCESS
                 } else {
@@ -208,7 +208,7 @@ fn run() -> Result<ExitCode> {
                 return Ok(code);
             }
             let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-            return match new::run(options, interactive, false, &mut directory) {
+            return match new::run(options, interactive, None, &mut directory) {
                 Ok(()) => Ok(ExitCode::SUCCESS),
                 // The cancelled prompt already says so.
                 Err(error) if error.is::<prompt::Cancelled>() => Ok(ExitCode::FAILURE),
