@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use toml_edit::DocumentMut;
 
-use crate::{project, run, style, update};
+use crate::run::{self, succeed};
+use crate::{project, style, toolchain, update};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stack {
@@ -25,15 +26,6 @@ impl Stack {
             Self::Go => "laravel/go",
         };
         format!("{}/{repository}", base.trim_end_matches('/'))
-    }
-
-    /// The tools creating and running the application need, with where to get each.
-    const fn tools(self) -> [(&'static str, &'static str); 2] {
-        let compiler = match self {
-            Self::Rust => ("cargo", "install Rust from https://rustup.rs"),
-            Self::Go => ("go", "install Go from https://go.dev/dl"),
-        };
-        [compiler, ("npm", "install Node.js from https://nodejs.org")]
     }
 }
 
@@ -55,17 +47,17 @@ pub fn invalid_name(name: &str) -> Option<String> {
         .then(|| format!("`{}` already exists; choose another name", destination.display()))
 }
 
-pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
+pub fn create(name: &str, stack: Stack, interactive: bool) -> Result<PathBuf> {
     if let Some(problem) = invalid_name(name) {
         bail!(problem);
     }
     let destination = std::env::current_dir()?.join(name);
-    for (tool, install) in stack.tools() {
-        ensure!(
-            Command::new(run::program(tool)).arg("--version").output().is_ok(),
-            "`{tool}` isn't installed; {install}"
-        );
-    }
+    // Check for npm first, so a missing npm doesn't fail the command after installing Rust or Go...
+    ensure!(
+        Command::new(run::program("npm")).arg("--version").output().is_ok(),
+        "`npm` isn't installed; install Node.js from https://nodejs.org"
+    );
+    toolchain::ensure(stack, interactive)?;
 
     style::task("Downloading the starter app...", "Starter app downloaded", || {
         let repository = stack.repository();
@@ -84,7 +76,7 @@ pub fn create(name: &str, stack: Stack) -> Result<PathBuf> {
         result
     })?;
     style::task("Installing npm dependencies...", "npm dependencies installed", || {
-        let mut npm = Command::new(run::program("npm"));
+        let mut npm = run::tool("npm");
         npm.args(["install", "--no-audit", "--no-fund", "--loglevel=error"]);
         let failure = format!("npm couldn't install dependencies in `{}`", destination.display());
         succeed(npm.current_dir(&destination), &failure)
@@ -130,7 +122,7 @@ fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path) -> Resu
                 .and_then(|manifest| compatible_framework(&manifest))
                 .context("the starter app isn't a Laravel Go application")?;
             let module = format!("go.laravel.com@{query}");
-            let mut go = Command::new(run::program("go"));
+            let mut go = run::tool("go");
             go.args(["get", &module]).current_dir(destination);
             succeed(&mut go, &format!("Go couldn't get `{module}`"))?;
         }
@@ -219,17 +211,4 @@ fn with_key(example: &str) -> Result<String> {
         env.push('\n');
     }
     Ok(env)
-}
-
-/// Run `command`, showing its output only when it fails.
-fn succeed(command: &mut Command, failure: &str) -> Result<()> {
-    let output = command.output().with_context(|| failure.to_owned())?;
-    if !output.status.success() {
-        let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if detail.is_empty() {
-            detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        }
-        bail!("{failure}\n{detail}");
-    }
-    Ok(())
 }

@@ -99,7 +99,7 @@ pub fn run(
                 bail!(problem);
             }
             ping_new_install(language, agent);
-            starter::create(&name, stack)?;
+            starter::create(&name, stack, interactive)?;
             let docs = match stack {
                 Stack::Rust => "https://laravel.com/rust/docs",
                 Stack::Go => "https://laravel.com/go/docs",

@@ -358,6 +358,19 @@ pub fn intro(title: &str) {
     block(&gutter(&rail(), &rows));
 }
 
+/// Print an informational message on stderr.
+pub fn info(message: impl Display) {
+    let message = message.to_string();
+    if !styled() {
+        line(format_args!("{message}"));
+        return;
+    }
+    block(&gutter(
+        &Tone::Accent.paint("●", Colors::stderr()),
+        &note_lines(None, &message),
+    ));
+}
+
 /// Print a success message on stderr.
 pub fn success(message: impl Display) {
     note(Tone::Success, "✔", message);
@@ -382,17 +395,17 @@ fn note(tone: Tone, symbol: &str, message: impl Display) {
     }
     block(&gutter(
         &tone.paint(symbol, Colors::stderr()),
-        &note_lines(tone, &message),
+        &note_lines(Some(tone), &message),
     ));
 }
 
 /// The note's first line wrapped to the shared measure, then any detail lines verbatim, since
 /// output such as a compiler's diagnostics is laid out with spaces.
-fn note_lines(tone: Tone, message: &str) -> Vec<String> {
+fn note_lines(tone: Option<Tone>, message: &str) -> Vec<String> {
     let (first, details) = message.split_once('\n').unwrap_or((message, ""));
     let mut lines: Vec<String> = wrap(first, measure_for(longest_token(first)))
         .iter()
-        .map(|line| code_spans(line, Some(tone)))
+        .map(|line| code_spans(line, tone))
         .collect();
     lines.extend(details.lines().map(str::to_owned));
     lines
@@ -828,6 +841,6 @@ mod tests {
 
         let mut expected = vec!["couldn't compile `/tmp/example-app`".to_owned()];
         expected.extend(diagnostic.map(str::to_owned));
-        assert_eq!(note_lines(Tone::Error, &message), expected);
+        assert_eq!(note_lines(Some(Tone::Error), &message), expected);
     }
 }

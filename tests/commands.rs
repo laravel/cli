@@ -522,6 +522,60 @@ fn runs_go_commands_with_the_application_exit_status() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("broken"), "{output:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn finds_go_installed_by_the_cli_before_it_is_on_path() {
+    let root = TempDir::new().unwrap();
+    let home = root.path().join("home");
+    let go = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("go"))
+        .find(|go| go.is_file())
+        .unwrap();
+    let path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|directory| !directory.join("go").is_file()),
+    )
+    .unwrap();
+
+    // Without a terminal to ask in, a missing Go fails the way it always has...
+    let output = laravel(root.path())
+        .args(["new", "my-app", "--go"])
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .env("LARAVEL_CLI_NEW_INSTALL_URL", "")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).lines().last(),
+        Some("`go` isn't installed; install Go from https://go.dev/dl")
+    );
+    assert!(!root.path().join("my-app").exists());
+
+    // ...and Go in `~/.laravel/go` builds and runs commands before a new terminal puts it on `PATH`.
+    fs::create_dir_all(home.join(".laravel")).unwrap();
+    std::os::unix::fs::symlink(go.parent().unwrap().parent().unwrap(), home.join(".laravel/go")).unwrap();
+    let app = root.path().join("app");
+    write(
+        &app.join("go.mod"),
+        "module app\n\ngo 1.22\n\nrequire go.laravel.com v0.1.0\n\nreplace go.laravel.com => ./framework\n",
+    );
+    write(&app.join("framework/go.mod"), "module go.laravel.com\n\ngo 1.22\n");
+    write(&app.join("framework/laravel.go"), "package laravel\n");
+    write(
+        &app.join("main.go"),
+        "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t_ \"go.laravel.com\"\n)\n\nfunc main() { fmt.Println(os.Args[1:]) }\n",
+    );
+    let output = successful(
+        laravel(&app)
+            .arg("route:list")
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(output.stdout, b"[route:list]\n");
+}
+
 #[test]
 fn runs_php_commands_through_artisan() {
     let root = TempDir::new().unwrap();

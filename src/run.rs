@@ -36,6 +36,29 @@ pub fn program(tool: &str) -> String {
     }
 }
 
+/// A command running `tool`, which also finds Rust and Go where their installers put them.
+pub fn tool(name: &str) -> Command {
+    let mut command = Command::new(program(name));
+    command.env("PATH", crate::toolchain::path());
+    command
+}
+
+/// Run `command`, showing its output only when it fails.
+pub fn succeed(command: &mut Command, failure: &str) -> Result<()> {
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| failure.to_owned())?;
+    if !output.status.success() {
+        let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if detail.is_empty() {
+            detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        }
+        bail!("{failure}\n{detail}");
+    }
+    Ok(())
+}
+
 /// Run an application command: Artisan for PHP, or the application's binary for Rust and Go, built
 /// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
@@ -68,8 +91,8 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
 /// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
     let mut command = match project {
-        Project::Php(_) => Command::new(program("composer")),
-        Project::Rust(_) | Project::Go(_) => Command::new(program("npm")),
+        Project::Php(_) => tool("composer"),
+        Project::Rust(_) | Project::Go(_) => tool("npm"),
     };
     command.args(["run", "dev"]).current_dir(project.root());
     replace(command)
@@ -81,7 +104,7 @@ pub fn build_rust(root: &Path, progress: bool) -> Result<PathBuf> {
         Colors::Plain => "json",
         _ => "json-diagnostic-rendered-ansi",
     };
-    let mut command = Command::new("cargo");
+    let mut command = tool("cargo");
     command
         .args(["build", "--quiet", "--message-format", format])
         .current_dir(root);
@@ -146,7 +169,7 @@ fn without_warnings(stderr: &str) -> String {
 /// Build the application into `app`, which the starter app's `.gitignore` excludes.
 pub fn build_go(root: &Path, progress: bool) -> Result<PathBuf> {
     let executable = root.join(if cfg!(windows) { "app.exe" } else { "app" });
-    let mut command = Command::new("go");
+    let mut command = tool("go");
     command
         .arg("build")
         .arg("-o")

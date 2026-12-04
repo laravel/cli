@@ -4,6 +4,7 @@ mod project;
 mod prompt;
 mod run;
 mod style;
+mod toolchain;
 mod update;
 
 use std::ffi::OsString;
