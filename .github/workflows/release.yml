@@ -199,6 +199,8 @@ jobs:
           echo "dist ran successfully"
 
           python3 scripts/style-installers.py target/distrib/laravel-cli-installer.sh target/distrib/laravel-cli-installer.ps1
+          sh -n target/distrib/laravel-cli-installer.sh
+          pwsh -NoProfile -Command '$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("target/distrib/laravel-cli-installer.ps1", [ref]$null, [ref]$errors) | Out-Null; $errors | ForEach-Object { Write-Error "line $($_.Extent.StartLineNumber): $($_.Message)" }; exit $errors.Count'
 
           # Parse out what we just built and upload it to scratch storage
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"

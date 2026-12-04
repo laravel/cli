@@ -248,7 +248,7 @@ function Show-LaravelHint([string]$Message) {
     Write-Information $Message
     return
   }
-  [Console]::WriteLine("   $(Format-LaravelCodeSpans "" $Message)")
+  [Console]::WriteLine("   $(Format-LaravelCodeSpans '' $Message)")
 }
 
 function Show-LaravelError([string]$Message) {
