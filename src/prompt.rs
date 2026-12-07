@@ -16,6 +16,7 @@ impl std::fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 fn answered<T>(answer: std::io::Result<T>) -> Result<T> {
+    crate::style::after_prompt();
     match answer {
         Ok(answer) => Ok(answer),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Err(Cancelled.into()),

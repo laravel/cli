@@ -63,7 +63,7 @@ pub fn run(
     directory: &mut Option<PathBuf>,
 ) -> Result<()> {
     if agent.is_none() {
-        style::intro("New Laravel Application");
+        style::intro("New Laravel Application", interactive);
         update::check(interactive)?;
     }
 
