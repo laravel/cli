@@ -21,10 +21,14 @@ cliclack = "0.5"
 console = "0.16"
 ctrlc = { version = "3", features = ["termination"] }
 getrandom = "0.3"
+miniz_oxide = "0.9"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 toml_edit = "0.25"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

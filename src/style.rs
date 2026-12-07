@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::builder::styling::{AnsiColor, Color, Style, Styles};
 
+mod banner;
+
 /// A color in console output. Baton keeps to the 16 ANSI colors, so the reader's own terminal
 /// theme decides the shades.
 #[derive(Clone, Copy)]
@@ -159,8 +161,15 @@ fn open() {
     eprintln!("\n{}", Tone::Rail.paint("╭", Colors::stderr()));
 }
 
-/// Open the timeline if needed and return the rail line that separates a block from the one before.
+/// Settle the banner, open the timeline if needed, and return the rail line that separates a block
+/// from the one before.
 fn begin_block() -> String {
+    banner::settle();
+    separator()
+}
+
+/// Open the timeline if needed and return the rail line that separates a block from the one before.
+fn separator() -> String {
     open();
     if WROTE_BLOCK.swap(true, Ordering::Relaxed) {
         format!("{}\n", rail())
@@ -171,6 +180,7 @@ fn begin_block() -> String {
 
 /// Close the timeline with its `╰` cap, if anything opened it.
 pub fn close() {
+    banner::settle();
     show_cursor();
     if OPENED.load(Ordering::Relaxed) {
         eprintln!("{}\n", Tone::Rail.paint("╰", Colors::stderr()));
@@ -310,52 +320,21 @@ fn longest_token(text: &str) -> usize {
     text.lines().flat_map(tokens).map(text_width).max().unwrap_or_default()
 }
 
-/// laravel/installer's logo, which opens `laravel new`.
-const LOGO: [&str; 6] = [
-    "██╗       █████╗  ██████╗   █████╗  ██╗   ██╗ ███████╗ ██╗",
-    "██║      ██╔══██╗ ██╔══██╗ ██╔══██╗ ██║   ██║ ██╔════╝ ██║",
-    "██║      ███████║ ██████╔╝ ███████║ ██║   ██║ █████╗   ██║",
-    "██║      ██╔══██║ ██╔══██╗ ██╔══██║ ╚██╗ ██╔╝ ██╔══╝   ██║",
-    "███████╗ ██║  ██║ ██║  ██║ ██║  ██║  ╚████╔╝  ███████╗ ███████╗",
-    "╚══════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝   ╚═══╝   ╚══════╝ ╚══════╝",
-];
-
-/// The installer's logo gradients, one 256-color shade per row, picked at random each run. The
-/// logo is the one place output leaves the 16 ANSI colors, since a gradient needs the shades.
-const GRADIENTS: [[u8; 6]; 8] = [
-    [196, 160, 124, 88, 52, 88],    // red
-    [250, 248, 245, 243, 240, 238], // gray
-    [81, 75, 69, 63, 57, 21],       // ocean
-    [213, 177, 141, 105, 69, 39],   // vaporwave
-    [214, 208, 202, 196, 160, 124], // sunset
-    [51, 50, 49, 48, 47, 41],       // aurora
-    [227, 221, 215, 209, 203, 197], // ember
-    [201, 165, 129, 93, 57, 21],    // cyberpunk
-];
-
-/// The block that opens a command: the logo in a random gradient, or in a terminal too narrow for
-/// it, `title` in a cyan block joined to the rail by `▐`.
-pub fn intro(title: &str) {
+/// The block that opens a command: the animated banner, or without interaction or in a terminal
+/// too small for it, `title` in a cyan block joined to the rail by `▐`.
+pub fn intro(title: &str, interactive: bool) {
     if !styled() || continued() {
         return;
     }
-    let colors = Colors::stderr();
-    let logo_width = LOGO.iter().map(|row| text_width(row)).max().unwrap_or_default();
-    if usable() - GUTTER < logo_width {
-        block(&[format!(
-            "{}{}",
-            Tone::Accent.paint("▐", colors),
-            sgr("1;30;46", format!("  {title} "), colors)
-        )]);
+    if interactive && banner::play() {
         return;
     }
-    let gradient = GRADIENTS[getrandom::u32().map_or(0, |random| random as usize % GRADIENTS.len())];
-    let rows: Vec<String> = LOGO
-        .iter()
-        .zip(gradient)
-        .map(|(row, shade)| sgr(&format!("38;5;{shade}"), row, colors))
-        .collect();
-    block(&gutter(&rail(), &rows));
+    let colors = Colors::stderr();
+    block(&[format!(
+        "{}{}",
+        Tone::Accent.paint("▐", colors),
+        sgr("1;30;46", format!("  {title} "), colors)
+    )]);
 }
 
 /// Print an informational message on stderr.
@@ -483,6 +462,7 @@ fn hide_cursor() {
     static RESTORE_ON_SIGNAL: std::sync::Once = std::sync::Once::new();
     RESTORE_ON_SIGNAL.call_once(|| {
         let _ = ctrlc::set_handler(|| {
+            banner::restore_keys();
             show_cursor();
             eprintln!();
             std::process::exit(130);
@@ -585,6 +565,7 @@ pub fn task<T>(running: &str, done: &str, work: impl FnOnce() -> anyhow::Result<
 /// A spinner beside `message` for work that leaves nothing behind, off the timeline. It disappears
 /// when dropped.
 pub fn transient_spinner(message: &str) -> TransientSpinner {
+    banner::settle();
     let spinner = cliclack::spinner().with_template(&format!(
         "{{spinner{}}}  {{msg}}{SPINNER_BUFFER}",
         if matches!(Colors::stderr(), Colors::Plain) {
@@ -614,7 +595,12 @@ static PROMPT_SEPARATED: AtomicBool = AtomicBool::new(false);
 
 /// Get the timeline ready for a prompt.
 pub fn before_prompt() {
-    PROMPT_SEPARATED.store(!begin_block().is_empty(), Ordering::Relaxed);
+    PROMPT_SEPARATED.store(!separator().is_empty(), Ordering::Relaxed);
+}
+
+/// Snap the banner, still playing behind the first prompt, to its end once that's answered.
+pub fn after_prompt() {
+    banner::settle();
 }
 
 /// Baton's prompt: the label in the top border of a box hung off the rail, the answer inside, and

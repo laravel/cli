@@ -21,6 +21,8 @@ The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. I
 
 The other modules are [src/main.rs](src/main.rs) (argument dispatch, help, and clap error rewording), [src/prompt.rs](src/prompt.rs) (cliclack prompts and cancellation), and [src/style.rs](src/style.rs) (output that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework).
 
+`laravel new` opens with an animated banner ([src/style/banner.rs](src/style/banner.rs)). It plays the frames in `src/style/banner.bin`, picking the drawing made for the terminal's cell shape, skips to the last frame on a keypress (Unix only), and swaps the running version into the "Laravel CLI" text. To change the artwork, run `python3 scripts/encode-banner.py <preview.sh>` on the designer's shell preview to rebuild `banner.bin`.
+
 ## Output style
 
 Match the framework's console conventions. Messages are sentence-case status lines, errors have no `error:` prefix and put names in backticks, parser errors drop clap's tips, and colors follow `NO_COLOR`. Use the helpers in `style.rs` (`info`, `success`, `warn`, `error`, `task`) rather than printing directly.
