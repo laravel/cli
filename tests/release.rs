@@ -10,8 +10,7 @@ fn release_workflow_adds_the_pre_install_check_to_the_shell_installer() {
     assert!(
         workflow.contains("scripts/add-pre-install.sh target/distrib/laravel-cli-installer.sh"),
         "release.yml no longer adds scripts/pre-install.sh to the shell installer; put back the \
-         \"Add the pre-install check to the shell installer\" step after `cp dist-manifest.json \"$BUILD_MANIFEST_NAME\"` \
-         in the build-global-artifacts job"
+         call after `scripts/style-installers.py` in the build-global-artifacts job"
     );
 }
 

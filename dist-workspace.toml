@@ -26,6 +26,6 @@ allow-dirty = ["ci"]
 # Publish releases to the public laravel/cli-releases repository; this repository stays private.
 github-releases-repo = "laravel/cli-releases"
 source-tarball = false
-# Ship only the license in each archive. The README describes Go, which launches after Rust.
+# Ship only the license in each archive.
 auto-includes = false
 include = ["LICENSE.md"]

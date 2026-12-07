@@ -285,9 +285,10 @@ fn creates_go_applications_from_the_starter_apps_latest_release() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("https://laravel.com/go/docs"));
 
     // The application gets the newest framework release compatible with the starter's...
+    // `$PWD` is the resolved path, and macOS's temporary directory is a symlink.
     assert_eq!(
         fs::read_to_string(&gets).unwrap(),
-        format!("{} get go.laravel.com@v0.1\n", app.display())
+        format!("{} get go.laravel.com@v0.1\n", app.canonicalize().unwrap().display())
     );
     assert_eq!(fs::read_to_string(app.join("go.mod")).unwrap(), manifest);
     assert!(app.join("app").is_file(), "the application is compiled");
