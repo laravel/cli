@@ -22,14 +22,14 @@ fn due(frame: usize, last: usize) -> Duration {
 /// The version the artwork spells out, which [`Drawing::render`] swaps for the running one.
 const DRAWN_VERSION: &[u8] = b"0.4.0";
 
-/// Each language's color, by its label in the language prompt: a 256-color shade, or none for the
-/// terminal's own text color. The banner is the one place output leaves the 16 ANSI colors.
-const COLORS: [(&str, Option<u8>); 3] = [("PHP", None), ("Rust", Some(208)), ("Go", Some(41))];
+/// Each language's color, by its label in the language prompt: a 256-color shade. The banner is the
+/// one place output leaves the 16 ANSI colors.
+const COLORS: [(&str, u8); 3] = [("PHP", 196), ("Rust", 208), ("Go", 41)];
 
 /// The index in [`COLORS`] of the color the banner shows.
 static COLOR: AtomicUsize = AtomicUsize::new(0);
 
-fn color() -> Option<u8> {
+fn color() -> u8 {
     COLORS[COLOR.load(Ordering::Relaxed)].1
 }
 
@@ -79,7 +79,7 @@ impl Drawing<'_> {
         }
         let ansi = matches!(colors, Colors::Ansi);
         // Read once, so a highlight landing mid-frame can't split the frame between two colors.
-        let shade = color().filter(|_| ansi);
+        let shade = ansi.then(color);
         let mut rows = Vec::with_capacity(self.rows);
         for row in 0..self.rows {
             let mut out = String::new();
@@ -593,7 +593,7 @@ mod tests {
         let frame = [3, 3, 2, 1, 0, 0xff, 0x01, 0x80, b'L', b' '];
         assert_eq!(
             drawing.render(&frame, "|", Colors::Ansi),
-            "|  \x1b[2m⣿⠁\x1b[22m⢀\x1b[2mL\x1b[0m\x1b[K\n"
+            "|  \x1b[38;5;196m\x1b[2m⣿⠁\x1b[22m⢀\x1b[2mL\x1b[0m\x1b[K\n"
         );
         assert_eq!(drawing.render(&frame, "|", Colors::Plain), "|  ⣿⠁⢀L\x1b[K\n");
     }
