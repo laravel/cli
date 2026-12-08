@@ -81,11 +81,13 @@ pub fn run(
     let language = match given {
         Some(language) => language,
         None if !interactive => bail!("choose a language with `--php`, `--rust`, or `--go`"),
-        None => prompt::select(
-            "Which language would you like to use?",
-            &[Language::Php, Language::Rust, Language::Go].map(|language| (language, language.label(), "")),
-            Language::Php,
-        )?,
+        None => style::language_prompt(|| {
+            prompt::select(
+                "Which language would you like to use?",
+                &[Language::Php, Language::Rust, Language::Go].map(|language| (language, language.label(), "")),
+                Language::Php,
+            )
+        })?,
     };
     let name = match options.name.take() {
         Some(name) => name,

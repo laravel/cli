@@ -593,6 +593,17 @@ impl Drop for TransientSpinner {
 /// Set while a prompt draws the rail line above itself, the way every other block does.
 static PROMPT_SEPARATED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the open prompt is the language question, whose highlight replays the banner.
+static LANGUAGE_PROMPT: AtomicBool = AtomicBool::new(false);
+
+/// Ask the language question, replaying the banner in each language's color as it's highlighted.
+pub fn language_prompt<T>(ask: impl FnOnce() -> T) -> T {
+    LANGUAGE_PROMPT.store(true, Ordering::Relaxed);
+    let answer = ask();
+    LANGUAGE_PROMPT.store(false, Ordering::Relaxed);
+    answer
+}
+
 /// Get the timeline ready for a prompt.
 pub fn before_prompt() {
     PROMPT_SEPARATED.store(!separator().is_empty(), Ordering::Relaxed);
@@ -764,7 +775,9 @@ impl cliclack::Theme for Theme {
             ThemeState::Submit => row(label),
             ThemeState::Cancel => row(&self.input_style(state).apply_to(label).to_string()),
             _ if selected => {
-                banner::highlight(label);
+                if LANGUAGE_PROMPT.load(Ordering::Relaxed) {
+                    banner::highlight(label);
+                }
                 let option = format!("{}{label}", Tone::Accent.paint("› ● ", colors));
                 let room = (box_width() - 1).saturating_sub(text_width(&option) + 2);
                 let hint = if hint.is_empty() || text_width(hint) > room {

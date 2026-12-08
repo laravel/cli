@@ -34,8 +34,11 @@ fn color() -> Option<u8> {
 }
 
 /// Replay the banner in `language`'s color, if it's still playing behind the language prompt and
-/// showing another language's.
+/// showing another language's. Without colors there's nothing to replay for.
 pub fn highlight(language: &str) {
+    if matches!(Colors::stderr(), Colors::Plain) {
+        return;
+    }
     let Some(index) = COLORS.iter().position(|(label, _)| *label == language) else {
         return;
     };
@@ -74,6 +77,9 @@ impl Drawing<'_> {
                 env!("CARGO_PKG_VERSION").as_bytes(),
             );
         }
+        let ansi = matches!(colors, Colors::Ansi);
+        // Read once, so a highlight landing mid-frame can't split the frame between two colors.
+        let shade = color().filter(|_| ansi);
         let mut rows = Vec::with_capacity(self.rows);
         for row in 0..self.rows {
             let mut out = String::new();
@@ -85,10 +91,8 @@ impl Drawing<'_> {
                 .map_or(span.start, |cell| cell + 1);
             out.push_str(rail);
             out.push_str("  ");
-            let ansi = matches!(colors, Colors::Ansi);
-            if ansi
-                && end > span.start
-                && let Some(shade) = color()
+            if end > span.start
+                && let Some(shade) = shade
             {
                 out.push_str(&format!("\x1b[38;5;{shade}m"));
             }
