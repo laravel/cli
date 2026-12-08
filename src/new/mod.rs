@@ -52,6 +52,15 @@ impl Language {
             Self::Go => "go",
         }
     }
+
+    /// The name the language prompt and the banner's colors go by.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Php => "PHP",
+            Self::Rust => "Rust",
+            Self::Go => "Go",
+        }
+    }
 }
 
 /// Create the application. `directory` holds the application's directory once it's known, for
@@ -62,12 +71,22 @@ pub fn run(
     agent: Option<Agent>,
     directory: &mut Option<PathBuf>,
 ) -> Result<()> {
+    let given = given_language(&options)?;
     if agent.is_none() {
-        style::intro("New Laravel Application", interactive);
+        let shown = given.unwrap_or(Language::Php);
+        style::intro("New Laravel Application", interactive, shown.label());
         update::check(interactive)?;
     }
 
-    let language = language(&options, interactive)?;
+    let language = match given {
+        Some(language) => language,
+        None if !interactive => bail!("choose a language with `--php`, `--rust`, or `--go`"),
+        None => prompt::select(
+            "Which language would you like to use?",
+            &[Language::Php, Language::Rust, Language::Go].map(|language| (language, language.label(), "")),
+            Language::Php,
+        )?,
+    };
     let name = match options.name.take() {
         Some(name) => name,
         None if interactive => prompt::text("What is the name of your project?", "E.g. example-app", {
@@ -152,26 +171,17 @@ fn ping_new_install(language: Language, agent: Option<Agent>) {
         .status();
 }
 
-/// The language from `--rust`, `--go`, `--php`, or a PHP-only option, or the one the developer picks.
-fn language(options: &Options, interactive: bool) -> Result<Language> {
+/// The language from `--rust`, `--go`, `--php`, or a PHP-only option, if any of them was given.
+fn given_language(options: &Options) -> Result<Option<Language>> {
     let php_option = options.php_options.first_given();
     match (options.rust, options.go, options.php, php_option) {
         (true, _, _, Some(option)) | (_, true, _, Some(option)) => {
             bail!("the `{option}` option only applies to PHP applications")
         }
-        (true, _, _, None) => Ok(Language::Rust),
-        (_, true, _, None) => Ok(Language::Go),
-        (_, _, true, _) | (_, _, _, Some(_)) => Ok(Language::Php),
-        _ if !interactive => bail!("choose a language with `--php`, `--rust`, or `--go`"),
-        _ => prompt::select(
-            "Which language would you like to use?",
-            &[
-                (Language::Php, "PHP", ""),
-                (Language::Rust, "Rust", ""),
-                (Language::Go, "Go", ""),
-            ],
-            Language::Php,
-        ),
+        (true, _, _, None) => Ok(Some(Language::Rust)),
+        (_, true, _, None) => Ok(Some(Language::Go)),
+        (_, _, true, _) | (_, _, _, Some(_)) => Ok(Some(Language::Php)),
+        _ => Ok(None),
     }
 }
 

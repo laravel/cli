@@ -21,7 +21,7 @@ The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. I
 
 The other modules are [src/main.rs](src/main.rs) (argument dispatch, help, and clap error rewording), [src/prompt.rs](src/prompt.rs) (cliclack prompts and cancellation), and [src/style.rs](src/style.rs) (output that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework).
 
-`laravel new` opens with an animated banner ([src/style/banner.rs](src/style/banner.rs)). It plays the frames in `src/style/banner.bin`, picking the drawing made for the terminal's cell shape, skips to the last frame on a keypress (Unix only), and swaps the running version into the "Laravel CLI" text. To change the artwork, run `python3 scripts/encode-banner.py <preview.sh>` on the designer's shell preview to rebuild `banner.bin`.
+`laravel new` opens with an animated banner ([src/style/banner.rs](src/style/banner.rs)) in the colors of the language highlighted in the language prompt (none for PHP, orange for Rust, green for Go), replaying when the highlight moves. It plays the frames in `src/style/banner.bin`, picking the drawing made for the terminal's cell shape, skips to the last frame on a keypress (Unix only), and swaps the running version into the "Laravel CLI" text. To change the artwork, run `python3 scripts/encode-banner.py <preview.sh>` on the designer's shell preview to rebuild `banner.bin`.
 
 ## Output style
 

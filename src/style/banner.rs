@@ -2,6 +2,7 @@
 //! from the designer's shell preview; see it for the layout.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Colors, begin_block, hide_cursor, rail, show_cursor};
@@ -20,6 +21,31 @@ fn due(frame: usize, last: usize) -> Duration {
 
 /// The version the artwork spells out, which [`Drawing::render`] swaps for the running one.
 const DRAWN_VERSION: &[u8] = b"0.4.0";
+
+/// Each language's color, by its label in the language prompt: a 256-color shade, or none for the
+/// terminal's own text color. The banner is the one place output leaves the 16 ANSI colors.
+const COLORS: [(&str, Option<u8>); 3] = [("PHP", None), ("Rust", Some(208)), ("Go", Some(41))];
+
+/// The index in [`COLORS`] of the color the banner shows.
+static COLOR: AtomicUsize = AtomicUsize::new(0);
+
+fn color() -> Option<u8> {
+    COLORS[COLOR.load(Ordering::Relaxed)].1
+}
+
+/// Replay the banner in `language`'s color, if it's still playing behind the language prompt and
+/// showing another language's.
+pub fn highlight(language: &str) {
+    let Some(index) = COLORS.iter().position(|(label, _)| *label == language) else {
+        return;
+    };
+    let playing = PLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((replay, _)) = playing.as_ref()
+        && COLOR.swap(index, Ordering::Relaxed) != index
+    {
+        let _ = replay.send(());
+    }
+}
 
 /// The cell shape most terminals use, for one that won't report its own.
 const DEFAULT_SHAPE: f64 = 2.0;
@@ -59,12 +85,20 @@ impl Drawing<'_> {
                 .map_or(span.start, |cell| cell + 1);
             out.push_str(rail);
             out.push_str("  ");
+            let ansi = matches!(colors, Colors::Ansi);
+            if ansi
+                && end > span.start
+                && let Some(shade) = color()
+            {
+                out.push_str(&format!("\x1b[38;5;{shade}m"));
+            }
             let mut dim = false;
             for cell in span.start..end {
                 let (kind, code) = (kinds[cell], codes[cell]);
-                let wants_dim = kind & 1 == 1 && matches!(colors, Colors::Ansi);
+                let wants_dim = kind & 1 == 1 && ansi;
                 if wants_dim != dim {
-                    out.push_str(if wants_dim { "\x1b[2m" } else { "\x1b[0m" });
+                    // Normal intensity rather than a reset, so the row keeps its color.
+                    out.push_str(if wants_dim { "\x1b[2m" } else { "\x1b[22m" });
                     dim = wants_dim;
                 }
                 out.push(if kind & 2 == 2 {
@@ -73,7 +107,7 @@ impl Drawing<'_> {
                     char::from(code)
                 });
             }
-            if dim {
+            if ansi && end > span.start {
                 out.push_str("\x1b[0m");
             }
             out.push_str("\x1b[K");
@@ -174,17 +208,21 @@ fn pick<'a, 'b>(drawings: &'b [Drawing<'a>], shape: f64, height: usize) -> Optio
 /// out from under its playback.
 const PROMPT_ROOM: usize = 8;
 
-/// The banner playing on behind the first prompt, which [`settle`] stops.
+/// The banner playing on behind the first prompt, which [`highlight`] replays and [`settle`] stops.
 static PLAYING: std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>> =
     std::sync::Mutex::new(None);
 
 /// Start the banner. Where the terminal can say where its cursor is, the banner plays on behind
 /// whatever comes next until [`settle`]; otherwise it plays through here, and a keypress jumps to
-/// its end. Returns false, drawing nothing, when the terminal is too small for it.
-pub fn play() -> bool {
+/// its end. It starts in `language`'s color. Returns false, drawing nothing, when the terminal
+/// is too small for it.
+pub fn play(language: &str) -> bool {
     let Some(data) = load() else {
         return false;
     };
+    if let Some(index) = COLORS.iter().position(|(label, _)| *label == language) {
+        COLOR.store(index, Ordering::Relaxed);
+    }
     let (columns, rows) = terminal_size();
     let (index, behind) = {
         let drawings = drawings(&data);
@@ -214,9 +252,9 @@ pub fn play() -> bool {
         drawing.render(drawing.frames[0], &rail(), Colors::stderr())
     );
     if behind && let Some(top) = make_room(drawing.rows) {
-        let (stop, stopped) = std::sync::mpsc::channel();
-        let player = std::thread::spawn(move || play_behind(&data, index, top, &stopped));
-        *PLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((stop, player));
+        let (replay, replays) = std::sync::mpsc::channel();
+        let player = std::thread::spawn(move || play_behind(&data, index, top, &replays));
+        *PLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((replay, player));
         return true;
     }
     play_here(drawing);
@@ -241,24 +279,36 @@ fn make_room(rows: usize) -> Option<usize> {
     cursor_row()?.checked_sub(rows).filter(|&top| top > 0)
 }
 
-/// The rest of the frames, drawn at screen row `top` from another thread until they run out or
-/// `stopped` disconnects, which jumps to the last one.
-fn play_behind(data: &[u8], index: usize, top: usize, stopped: &std::sync::mpsc::Receiver<()>) {
+/// The rest of the frames, drawn at screen row `top` from another thread, starting over from the
+/// first on each message in `replays` until it disconnects, which jumps to the last one.
+fn play_behind(data: &[u8], index: usize, top: usize, replays: &std::sync::mpsc::Receiver<()>) {
+    use std::sync::mpsc::RecvTimeoutError;
+
     let drawing = &drawings(data)[index];
     let (colors, rail) = (Colors::stderr(), rail());
     let size = terminal_size();
-    let start = Instant::now();
+    let mut start = Instant::now();
     let last = drawing.frames.len() - 1;
-    for frame in 1..=last {
-        let at = start + due(frame, last);
-        let stop = stopped
-            .recv_timeout(at.saturating_duration_since(Instant::now()))
-            .is_err_and(|error| matches!(error, std::sync::mpsc::RecvTimeoutError::Disconnected));
+    let mut shown = 0;
+    loop {
+        let message = if shown < last {
+            replays.recv_timeout((start + due(shown + 1, last)).saturating_duration_since(Instant::now()))
+        } else {
+            replays.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        let stop = matches!(message, Err(RecvTimeoutError::Disconnected));
+        shown = match message {
+            Ok(()) => {
+                start = Instant::now();
+                0
+            }
+            Err(RecvTimeoutError::Timeout) => shown + 1,
+            Err(RecvTimeoutError::Disconnected) => last,
+        };
         // A resized terminal rewraps or moves the lines, so the banner's row no longer holds it.
         if terminal_size() != size {
             return;
         }
-        let shown = if stop { last } else { frame };
         let mut stderr = std::io::stderr().lock();
         let _ = stderr.write_all(drawing.render_at(drawing.frames[shown], top, &rail, colors).as_bytes());
         let _ = stderr.flush();
@@ -539,7 +589,7 @@ mod tests {
         let frame = [3, 3, 2, 1, 0, 0xff, 0x01, 0x80, b'L', b' '];
         assert_eq!(
             drawing.render(&frame, "|", Colors::Ansi),
-            "|  \x1b[2m⣿⠁\x1b[0m⢀\x1b[2mL\x1b[0m\x1b[K\n"
+            "|  \x1b[2m⣿⠁\x1b[22m⢀\x1b[2mL\x1b[0m\x1b[K\n"
         );
         assert_eq!(drawing.render(&frame, "|", Colors::Plain), "|  ⣿⠁⢀L\x1b[K\n");
     }

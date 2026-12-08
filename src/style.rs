@@ -320,13 +320,13 @@ fn longest_token(text: &str) -> usize {
     text.lines().flat_map(tokens).map(text_width).max().unwrap_or_default()
 }
 
-/// The block that opens a command: the animated banner, or without interaction or in a terminal
-/// too small for it, `title` in a cyan block joined to the rail by `▐`.
-pub fn intro(title: &str, interactive: bool) {
+/// The block that opens a command: the animated banner in `language`'s colors, or without
+/// interaction or in a terminal too small for it, `title` in a cyan block joined to the rail by `▐`.
+pub fn intro(title: &str, interactive: bool, language: &str) {
     if !styled() || continued() {
         return;
     }
-    if interactive && banner::play() {
+    if interactive && banner::play(language) {
         return;
     }
     let colors = Colors::stderr();
@@ -753,7 +753,8 @@ impl cliclack::Theme for Theme {
         }
     }
 
-    /// The highlighted option's hint sits at the right of its row.
+    /// The highlighted option's hint sits at the right of its row. Highlighting a language replays
+    /// the banner in its colors.
     fn format_select_item(&self, state: &cliclack::ThemeState, selected: bool, label: &str, hint: &str) -> String {
         use cliclack::ThemeState;
 
@@ -763,6 +764,7 @@ impl cliclack::Theme for Theme {
             ThemeState::Submit => row(label),
             ThemeState::Cancel => row(&self.input_style(state).apply_to(label).to_string()),
             _ if selected => {
+                banner::highlight(label);
                 let option = format!("{}{label}", Tone::Accent.paint("› ● ", colors));
                 let room = (box_width() - 1).saturating_sub(text_width(&option) + 2);
                 let hint = if hint.is_empty() || text_width(hint) > room {
