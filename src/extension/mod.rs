@@ -6,14 +6,13 @@ mod manage;
 mod varlock;
 
 use std::ffi::OsString;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 
 use crate::project::Project;
-use crate::{agent, prompt, style};
+use crate::{prompt, style};
 
 pub use manage::manage;
 
@@ -126,26 +125,16 @@ impl Extension {
         Some(modules.join(".bin").join(format!("{}{shim}", self.program))).filter(|path| path.is_file())
     }
 
-    /// The tool, offering in a terminal to install it when it's missing.
+    /// The tool. Extensions are opt-in, so a missing one fails with how to install it.
     fn require(&self, root: Option<&Path>) -> Result<Tool> {
-        if let Some(tool) = self.locate(root)? {
-            return Ok(tool);
+        match self.locate(root)? {
+            Some(tool) => Ok(tool),
+            None => bail!(
+                "{} isn't installed; run `laravel extension install {}`",
+                self.title,
+                self.name
+            ),
         }
-        let interactive =
-            std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && agent::detect().is_none();
-        let install = format!("laravel extension install {}", self.name);
-        if !interactive {
-            bail!("{} isn't installed; run `{install}`", self.title);
-        }
-        style::warn(format!("{} isn't installed.", self.title));
-        if !prompt::confirm(&format!("Would you like to install {}?", self.title), true)? {
-            bail!("{} isn't installed; run `{install}`", self.title);
-        }
-        manage::install(self, None)?;
-        // The tool or the application writes the rest of the output.
-        style::close();
-        self.locate(root)?
-            .with_context(|| format!("{} was installed but can't be found", self.title))
     }
 }
 

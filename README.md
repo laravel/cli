@@ -131,9 +131,11 @@ Extensions are Laravel-supported tools that run as `laravel <name>`. Install one
 
 ### Varlock
 
-[Varlock](https://varlock.dev) validates your environment against `.env.schema` and keeps secrets out of logs and AI tools. When an application has `.env.schema`, every `laravel` command in it, including `laravel dev`, runs through `varlock run`, so values from `.env.local` and other Varlock sources reach the application without typing `varlock run` yourself. If Varlock isn't installed, the command fails and tells you how to install it instead of running without those values. `laravel new` offers to write `.env.schema` from `.env.example` when Varlock is installed.
+[Varlock](https://varlock.dev) validates your environment against `.env.schema` and keeps secrets out of logs and AI tools. It's opt-in: install it, then set up your application with Varlock's own `init` command, which writes `.env.schema`:
 
 ```shell
 laravel extension install varlock
-laravel varlock load
+laravel varlock init
 ```
+
+Once an application has `.env.schema`, every `laravel` command in it, including `laravel dev`, runs through `varlock run`, so values from `.env.local` and other Varlock sources reach the application without typing `varlock run` yourself. If Varlock isn't installed, the command fails and tells you how to install it instead of running without those values.

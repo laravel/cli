@@ -178,13 +178,11 @@ fn separator() -> String {
     }
 }
 
-/// Close the timeline with its `╰` cap, if anything opened it, such as before this process becomes
-/// a command that writes output of its own.
+/// Close the timeline with its `╰` cap, if anything opened it.
 pub fn close() {
     banner::settle();
     show_cursor();
-    if OPENED.swap(false, Ordering::Relaxed) {
-        WROTE_BLOCK.store(false, Ordering::Relaxed);
+    if OPENED.load(Ordering::Relaxed) {
         eprintln!("{}\n", Tone::Rail.paint("╰", Colors::stderr()));
     }
 }
