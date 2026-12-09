@@ -124,3 +124,16 @@ cargo clippy --all-targets -- -D warnings
 Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). To publish a new release, bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit both files, push `main`, and push a matching version tag such as `v0.3.0`. Pushing the tag triggers `.github/workflows/release.yml`, which builds binaries for macOS, Linux, and Windows and publishes them with checksums and the shell and PowerShell installers to a GitHub release in the public [laravel/cli-releases](https://github.com/laravel/cli-releases) repository. The workflow needs a `GH_RELEASES_TOKEN` secret that can create releases there. You may run `dist plan` to preview a release locally.
 
 To learn more about the repository layout, module responsibilities, and test setup, read [AGENTS.md](AGENTS.md).
+
+## Extensions
+
+Extensions are Laravel-supported tools that run as `laravel <name>`. Install one with `laravel extension install <name>`, and see each extension and its version with `laravel extension list`. `laravel extension upgrade` updates installed extensions, and `laravel extension remove <name>` removes one.
+
+### Varlock
+
+[Varlock](https://varlock.dev) validates your environment against `.env.schema` and keeps secrets out of logs and AI tools. When an application has `.env.schema`, every `laravel` command in it, including `laravel dev`, runs through `varlock run`, so values from `.env.local` and other Varlock sources reach the application without typing `varlock run` yourself. If Varlock isn't installed, the command fails and tells you how to install it instead of running without those values. `laravel new` offers to write `.env.schema` from `.env.example` when Varlock is installed.
+
+```shell
+laravel extension install varlock
+laravel varlock load
+```

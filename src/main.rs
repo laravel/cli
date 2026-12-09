@@ -1,4 +1,5 @@
 mod agent;
+mod extension;
 mod new;
 mod project;
 mod prompt;
@@ -15,16 +16,18 @@ use anyhow::Result;
 use project::Project;
 use style::{Colors, Tone};
 
-const COMMANDS: [(&str, &str); 3] = [
+const COMMANDS: [(&str, &str); 4] = [
     ("new <NAME>", "Create a Laravel application"),
     ("dev", "Start the application's development processes"),
+    ("extension <COMMAND>", "Install, list, upgrade, or remove extensions"),
     ("<COMMAND>", "Run an application console command"),
 ];
 
 const OPTIONS: [(&str, &str); 2] = [("-h, --help", "Print help"), ("-V, --version", "Print version")];
 
-const EXAMPLES: [&str; 5] = [
+const EXAMPLES: [&str; 6] = [
     "laravel new example-app",
+    "laravel extension install varlock",
     "laravel route:list --json",
     "laravel help route:list",
     "laravel -- dev",
@@ -73,10 +76,15 @@ fn help() -> String {
             .join("\n")
     };
     let examples = EXAMPLES.map(|example| format!("  {example}")).join("\n");
+    let extensions: Vec<_> = extension::REGISTRY
+        .iter()
+        .map(|extension| (extension.name, extension.description))
+        .collect();
 
     format!(
         "Laravel CLI\n\n\
          {} {} {}\n\n\
+         {}\n{}\n\n\
          {}\n{}\n\n\
          {}\n{}\n\n\
          {}\n{examples}\n\n\
@@ -87,25 +95,31 @@ fn help() -> String {
         syntax("<COMMAND> [ARGS]..."),
         bold("Commands:"),
         rows(&COMMANDS),
+        bold("Extensions:"),
+        rows(&extensions),
         bold("Options:"),
         rows(&OPTIONS),
         bold("Examples:"),
     )
 }
 
-/// Parse `laravel new`, printing help or a parser error the way application commands do.
-fn parse_new(args: impl IntoIterator<Item = OsString>) -> Result<new::Options, ExitCode> {
+/// Parse a CLI command such as `laravel new`, printing help or a parser error the way application
+/// commands do.
+fn parse<T: clap::Parser>(args: impl IntoIterator<Item = OsString>) -> Result<T, ExitCode> {
     use clap::error::ErrorKind;
-    use clap::{CommandFactory, FromArgMatches};
 
-    let matches = new::Options::command()
-        .styles(style::styles())
-        .try_get_matches_from(std::iter::once(OsString::from("laravel new")).chain(args));
-    match matches.and_then(|matches| new::Options::from_arg_matches(&matches)) {
-        Ok(new) => Ok(new),
+    let command = T::command().styles(style::styles());
+    let name = OsString::from(command.get_name());
+    let matches = command.try_get_matches_from(std::iter::once(name).chain(args));
+    match matches.and_then(|matches| T::from_arg_matches(&matches)) {
+        Ok(parsed) => Ok(parsed),
         Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = error.print();
             Err(ExitCode::SUCCESS)
+        }
+        Err(error) if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            let _ = error.print();
+            Err(ExitCode::from(2))
         }
         Err(error) => {
             style::error(parser_message(&error));
@@ -191,7 +205,7 @@ fn run() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Some("new") => {
-            let options = match parse_new(args.into_iter().skip(1)) {
+            let options = match parse::<new::Options>(args.into_iter().skip(1)) {
                 Ok(options) => options,
                 Err(code) => return Ok(code),
             };
@@ -216,10 +230,22 @@ fn run() -> Result<ExitCode> {
                 Err(error) => Err(error),
             };
         }
+        Some("extension") => return extension::manage(args.into_iter().skip(1)),
         _ => {}
     }
+    // An extension's name, or `help` and one, runs the extension...
+    let named = |index: usize| args.get(index).and_then(|arg| arg.to_str()).and_then(extension::find);
+    if let Some(extension) = named(0) {
+        return extension::run(extension, args.split_off(1));
+    }
+    if args[0] == "help"
+        && args.len() == 2
+        && let Some(extension) = named(1)
+    {
+        return extension::run(extension, vec!["--help".into()]);
+    }
 
-    let project = Project::find(&std::env::current_dir()?)?;
+    let project = Project::require(&std::env::current_dir()?)?;
     if args.first().is_some_and(|arg| arg == "dev") {
         if args.len() > 1 {
             anyhow::bail!("the `dev` command takes no arguments; run application commands with `laravel -- dev`");

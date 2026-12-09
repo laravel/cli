@@ -68,7 +68,7 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
         Project::Php(root) => {
             let mut command = Command::new(program("php"));
             command.arg("artisan").args(args).current_dir(root);
-            return replace(command);
+            return replace(crate::extension::wrap(project, command)?);
         }
     };
     let executable = match built {
@@ -85,7 +85,7 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     };
     let mut command = Command::new(executable);
     command.args(args).current_dir(project.root());
-    replace(command)
+    replace(crate::extension::wrap(project, command)?)
 }
 
 /// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
@@ -95,7 +95,7 @@ pub fn dev(project: &Project) -> Result<ExitCode> {
         Project::Rust(_) | Project::Go(_) => tool("npm"),
     };
     command.args(["run", "dev"]).current_dir(project.root());
-    replace(command)
+    replace(crate::extension::wrap(project, command)?)
 }
 
 /// Build the application's binary, showing compiler errors only when the build fails.

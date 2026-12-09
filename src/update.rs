@@ -121,6 +121,12 @@ fn latest_version() -> Option<String> {
     }
 }
 
+/// The GitHub `repository`'s URL under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
+pub fn github(repository: &str) -> String {
+    let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
+    format!("{}/{repository}", base.trim_end_matches('/'))
+}
+
 /// The tag of the GitHub `repository`'s latest release, which skips drafts and prereleases, or
 /// `None` when it has no release. `max_time` limits the request in seconds.
 pub fn latest_release(repository: &str, max_time: u32) -> Result<Option<String>> {
