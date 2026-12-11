@@ -15,11 +15,17 @@ targets = [
     "aarch64-pc-windows-msvc",
     "x86_64-pc-windows-msvc",
 ]
-# Install to ~/.laravel/bin and put it first on PATH, ahead of Composer's and Herd's `laravel`.
+# Install to ~/.laravel/bin and put it first on PATH. scripts/pre-install.sh stops the shell installer
+# when Herd's or the Composer-based installer's `laravel` is already there.
 install-path = "~/.laravel/bin"
 install-updater = false
+# Keep dist from regenerating release.yml, which has hand-added steps after `dist build --artifacts=global`:
+# scripts/style-installers.py styles both installers, and scripts/add-pre-install.sh adds scripts/pre-install.sh
+# to the shell installer. tests/release.rs fails if the pre-install step goes missing.
+allow-dirty = ["ci"]
 # Publish releases to the public laravel/cli-releases repository; this repository stays private.
 github-releases-repo = "laravel/cli-releases"
 source-tarball = false
-# release.yml runs scripts/style-installers.py after `dist build --artifacts=global`.
-allow-dirty = ["ci"]
+# Ship only the license in each archive.
+auto-includes = false
+include = ["LICENSE.md"]

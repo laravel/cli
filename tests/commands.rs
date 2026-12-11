@@ -285,9 +285,10 @@ fn creates_go_applications_from_the_starter_apps_latest_release() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("https://laravel.com/go/docs"));
 
     // The application gets the newest framework release compatible with the starter's...
+    // `$PWD` is the resolved path, and macOS's temporary directory is a symlink.
     assert_eq!(
         fs::read_to_string(&gets).unwrap(),
-        format!("{} get go.laravel.com@v0.1\n", app.display())
+        format!("{} get go.laravel.com@v0.1\n", app.canonicalize().unwrap().display())
     );
     assert_eq!(fs::read_to_string(app.join("go.mod")).unwrap(), manifest);
     assert!(app.join("app").is_file(), "the application is compiled");
@@ -651,6 +652,37 @@ fn cli_help_works_outside_an_application() {
 }
 
 #[test]
+fn update_notice_is_not_shown_when_herd_provides_the_cli() {
+    let github = GitHub::new();
+    let home = github.path().join("home");
+    write(&home.join(".laravel/latest-version"), "99.0.0");
+    let stderr = |program: &Path| {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_laravel"), program).unwrap();
+        let output = Command::new(program)
+            .current_dir(github.path())
+            .args(["new", "my-app", "--rust"])
+            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let available = format!(
+        "A new version of the Laravel CLI is available. You have version {} installed, the latest version is 99.0.0.",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    assert_eq!(
+        stderr(&github.path().join(".laravel/bin/laravel")).lines().next(),
+        Some(available.as_str())
+    );
+    // Herd downloads new releases of its copy itself.
+    let herd = stderr(&github.path().join("Library/Application Support/Herd/bin/laravel"));
+    assert!(!herd.is_empty() && !herd.contains("A new version"), "{herd}");
+}
+
+#[test]
 fn agents_get_one_line_of_json_instead_of_progress() {
     let github = github();
     let parent = github.path();
@@ -664,7 +696,9 @@ fn agents_get_one_line_of_json_instead_of_progress() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["success"], true);
     assert_eq!(result["name"], "my-app");
-    assert_eq!(result["directory"], parent.join("my-app").display().to_string());
+    // macOS's temporary directory is a symlink, and the CLI reports the resolved path...
+    let directory = parent.canonicalize().unwrap().join("my-app");
+    assert_eq!(result["directory"], directory.display().to_string());
 
     let output = new_command(&github, parent)
         .args(["my-app", "--rust"])

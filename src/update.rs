@@ -16,6 +16,10 @@ const ATTEMPTED: &str = "LARAVEL_CLI_UPDATE_ATTEMPTED";
 
 /// Warn when a newer CLI is available and, in a terminal, offer to update and rerun the command.
 pub fn check(interactive: bool) -> Result<()> {
+    // Herd downloads new releases of its copy itself, and the installer stops rather than replace it.
+    if provided_by_herd() {
+        return Ok(());
+    }
     let current = env!("CARGO_PKG_VERSION");
     let Some(latest) = latest_version() else {
         return Ok(());
@@ -49,6 +53,16 @@ pub fn check(interactive: bool) -> Result<()> {
     command.args(std::env::args_os().skip(1)).env(ATTEMPTED, "1");
     style::hand_over(&mut command);
     run::replace(command).map(drop)
+}
+
+/// Whether this binary is the copy that Laravel Herd ships and keeps up to date.
+fn provided_by_herd() -> bool {
+    std::env::current_exe().is_ok_and(|program| {
+        program
+            .parent()
+            // `herd` on Windows...
+            .is_some_and(|directory| directory.ends_with("Herd/bin") || directory.ends_with("herd/bin"))
+    })
 }
 
 /// Run the one-line installer, which replaces this binary.
