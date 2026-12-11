@@ -1,6 +1,7 @@
 //! `laravel new`: ask which language to use, then hand off to that language's installer.
 
 mod php;
+mod star;
 mod starter;
 
 use std::path::PathBuf;
@@ -100,6 +101,9 @@ pub fn run(
             }
             ping_new_install(language, agent);
             starter::create(&name, stack, interactive)?;
+            if interactive {
+                star::offer(stack.github_repository())?;
+            }
             let docs = match stack {
                 Stack::Rust => "https://laravel.com/rust/docs",
                 Stack::Go => "https://laravel.com/go/docs",
@@ -122,6 +126,9 @@ pub fn run(
             *directory = Some(php::installation_directory(&name)?);
             ping_new_install(language, agent);
             let steps = php::create(&name, &options.php_options, interactive)?;
+            if interactive && let Some(repository) = options.php_options.github_repository() {
+                star::offer(&repository)?;
+            }
             ready(&steps, "Check out our documentation:", "https://laravel.com/php/docs");
         }
     }
