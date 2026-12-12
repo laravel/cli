@@ -1,0 +1,84 @@
+name: Sign Windows release
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+
+jobs:
+  sign:
+    runs-on: windows-2022
+    environment: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unsigned-${{ inputs.artifact }}*
+          path: release
+          merge-multiple: true
+
+      # dist 0.34 rejects ARM64 targets with its built-in Azure signer.
+      - name: Select files to sign
+        id: signing
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          if ($env:ARTIFACT -eq 'windows') {
+            $files = foreach ($arch in 'aarch64', 'x86_64') {
+              Expand-Archive "release/laravel-cli-$arch-pc-windows-msvc.zip" -DestinationPath $arch
+              (Get-Item "$arch/laravel.exe").FullName
+            }
+          } else {
+            $files = (Get-Item 'release/laravel-cli-installer.ps1').FullName
+          }
+          "files=$($files -join ',')" >> $env:GITHUB_OUTPUT
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: laravel-signing
+          certificate-profile-name: laravel-cli
+          files: ${{ steps.signing.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Authenticode signatures and timestamps
+        env:
+          FILES: ${{ steps.signing.outputs.files }}
+        run: |
+          foreach ($file in $env:FILES.Split(',')) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Expected a valid, timestamped signature on ${file}: $($signature.StatusMessage)"
+            }
+          }
+
+      - name: Rebuild Windows archives and update dist checksums
+        if: inputs.artifact == 'windows'
+        run: |
+          foreach ($arch in 'aarch64', 'x86_64') {
+            $target = "$arch-pc-windows-msvc"
+            $zip = "laravel-cli-$target.zip"
+            Compress-Archive "$arch/*" -DestinationPath "release/$zip" -Force
+            $hash = (Get-FileHash "release/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$zip`n" | Set-Content "release/$zip.sha256" -NoNewline
+
+            $path = "release/$target-dist-manifest.json"
+            $manifest = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+            $manifest.artifacts[$zip].checksums.sha256 = $hash
+            $manifest | ConvertTo-Json -Depth 100 | Set-Content $path
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-signed-${{ inputs.artifact }}
+          path: release/
+          if-no-files-found: error

@@ -133,9 +133,8 @@ jobs:
       - name: Fetch local artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: artifacts-*
+          name: artifacts-plan-dist-manifest
           path: target/distrib/
-          merge-multiple: true
       - name: Install dependencies
         run: |
           ${{ matrix.packages_install }}
@@ -160,16 +159,28 @@ jobs:
       - name: "Upload artifacts"
         uses: actions/upload-artifact@v7
         with:
-          name: artifacts-build-local-${{ join(matrix.targets, '_') }}
+          name: ${{ contains(join(matrix.targets, ','), 'windows') && 'unsigned-windows' || 'artifacts-build-local' }}-${{ join(matrix.targets, '_') }}
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+
+  # dist embeds the Windows ZIP checksums in the shell installer.
+  sign-windows:
+    needs: [plan, build-local-artifacts]
+    if: needs.plan.outputs.publishing == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/sign-windows.yml
+    with:
+      artifact: windows
 
   # Build and package all the platform-agnostic(ish) things
   build-global-artifacts:
     needs:
       - plan
       - build-local-artifacts
+      - sign-windows
     runs-on: "ubuntu-22.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -211,18 +222,26 @@ jobs:
       - name: "Upload artifacts"
         uses: actions/upload-artifact@v7
         with:
-          name: artifacts-build-global
+          name: unsigned-installer
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+
+  sign-installer:
+    needs: build-global-artifacts
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/sign-windows.yml
+    with:
+      artifact: installer
+
   # Determines if we should publish/announce
   host:
     needs:
       - plan
-      - build-local-artifacts
-      - build-global-artifacts
-    # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+      - sign-installer
+    if: needs.plan.outputs.publishing == 'true'
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
