@@ -168,12 +168,78 @@ jobs:
   sign-windows:
     needs: [plan, build-local-artifacts]
     if: needs.plan.outputs.publishing == 'true'
+    runs-on: windows-2022
+    environment: release
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/sign-windows.yml
-    with:
-      artifact: windows
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unsigned-windows-*
+          path: release
+          merge-multiple: true
+
+      # dist 0.34 rejects ARM64 targets with its built-in Azure signer.
+      - name: Extract Windows binaries
+        id: signing
+        run: |
+          $files = foreach ($arch in 'aarch64', 'x86_64') {
+            Expand-Archive "release/laravel-cli-$arch-pc-windows-msvc.zip" -DestinationPath $arch
+            (Get-Item "$arch/laravel.exe").FullName
+          }
+          "files=$($files -join ',')" >> $env:GITHUB_OUTPUT
+
+      - &azure-login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - &azure-sign
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: laravel-signing
+          certificate-profile-name: laravel-cli
+          files: ${{ steps.signing.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - &verify-signatures
+        name: Verify Authenticode signatures and timestamps
+        env:
+          FILES: ${{ steps.signing.outputs.files }}
+        run: |
+          foreach ($file in $env:FILES.Split(',')) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Expected a valid, timestamped signature on ${file}: $($signature.StatusMessage)"
+            }
+          }
+
+      - name: Rebuild Windows archives and update dist checksums
+        run: |
+          foreach ($arch in 'aarch64', 'x86_64') {
+            $target = "$arch-pc-windows-msvc"
+            $zip = "laravel-cli-$target.zip"
+            Compress-Archive "$arch/*" -DestinationPath "release/$zip" -Force
+            $hash = (Get-FileHash "release/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$zip`n" | Set-Content "release/$zip.sha256" -NoNewline
+
+            $path = "release/$target-dist-manifest.json"
+            $manifest = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+            $manifest.artifacts[$zip].checksums.sha256 = $hash
+            $manifest | ConvertTo-Json -Depth 100 | Set-Content $path
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-signed-windows
+          path: release/
+          if-no-files-found: error
 
   # Build and package all the platform-agnostic(ish) things
   build-global-artifacts:
@@ -229,12 +295,28 @@ jobs:
 
   sign-installer:
     needs: build-global-artifacts
+    runs-on: windows-2022
+    environment: release
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/sign-windows.yml
-    with:
-      artifact: installer
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-installer
+          path: release
+      - name: Select PowerShell installer
+        id: signing
+        run: |
+          "files=$((Get-Item 'release/laravel-cli-installer.ps1').FullName)" >> $env:GITHUB_OUTPUT
+      - *azure-login
+      - *azure-sign
+      - *verify-signatures
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-signed-installer
+          path: release/
+          if-no-files-found: error
 
   # Determines if we should publish/announce
   host:
