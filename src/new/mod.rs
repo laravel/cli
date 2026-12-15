@@ -11,7 +11,6 @@ use anyhow::{Result, bail};
 use clap::Parser;
 
 use crate::agent::Agent;
-use crate::extension::Step;
 use crate::style::{self, Colors, Tone};
 use crate::{prompt, update};
 
@@ -100,22 +99,8 @@ pub fn run(
             if let Some(problem) = starter::invalid_name(&name) {
                 bail!(problem);
             }
-            let adoption = crate::extension::adopt(language.as_str(), interactive)?;
             ping_new_install(language, agent);
-            let created = starter::create(&name, stack, interactive, adoption.is_none())?;
-            let mut steps = vec![format!("cd {name}")];
-            let migrated = match adoption {
-                Some(adoption) => {
-                    let retry = adoption.command();
-                    let finished = adoption.setup(&created, &starter::steps(stack, &created)?)?;
-                    // This machine has neither the dependencies nor the toolchain, so set it up again...
-                    if !finished && !crate::extension::taken_over(&created) {
-                        steps.push(retry);
-                    }
-                    finished
-                }
-                None => false,
-            };
+            starter::create(&name, stack, interactive)?;
             if interactive {
                 star::offer(stack.github_repository())?;
             }
@@ -123,47 +108,24 @@ pub fn run(
                 Stack::Rust => "https://laravel.com/rust/docs",
                 Stack::Go => "https://laravel.com/go/docs",
             };
-            if !migrated {
-                steps.push("laravel migrate".to_owned());
-            }
-            steps.push("laravel dev".to_owned());
-            ready(&steps, "Check out the documentation:", docs);
+            ready(
+                &[
+                    format!("cd {name}"),
+                    "laravel migrate".to_owned(),
+                    "laravel dev".to_owned(),
+                ],
+                "Check out the documentation:",
+                docs,
+            );
         }
         Language::Php => {
             if !options.php_options.force && php::installation_directory(&name)?.exists() {
                 bail!("Application already exists!");
             }
             php::ask(&mut options.php_options, interactive)?;
-            let adoption = crate::extension::adopt(language.as_str(), interactive)?;
-            let created = php::installation_directory(&name)?;
-            *directory = Some(created.clone());
+            *directory = Some(php::installation_directory(&name)?);
             ping_new_install(language, agent);
-            let mut steps = php::create(&name, &options.php_options, interactive)?;
-            if let Some(adoption) = adoption {
-                // npm installs again for Linux, which can't load the native packages it installed here...
-                let mut finish = Vec::new();
-                if !options.php_options.no_node {
-                    finish.push(Step::new(
-                        "Installing npm packages...",
-                        "Packages installed",
-                        &["npm", "install", "--ignore-scripts"],
-                    ));
-                }
-                finish.push(Step::new(
-                    "Running database migrations...",
-                    "Database migrated",
-                    &["laravel", "migrate", "--no-interaction"],
-                ));
-                let finished = adoption.setup(&created, &finish)?;
-                // The extension now serves the application, instead of Composer or Herd...
-                if crate::extension::taken_over(&created) {
-                    steps = vec![format!("cd {name}")];
-                    if !finished {
-                        steps.push("laravel migrate".to_owned());
-                    }
-                    steps.push("laravel dev".to_owned());
-                }
-            }
+            let steps = php::create(&name, &options.php_options, interactive)?;
             if interactive && let Some(repository) = options.php_options.github_repository() {
                 star::offer(&repository)?;
             }

@@ -1,6 +1,5 @@
 mod agent;
 mod args;
-mod env;
 mod extension;
 mod new;
 mod node;
@@ -106,7 +105,7 @@ fn help() -> String {
          {}\n{}\n\n\
          {}\n{examples}\n\n\
          Run application commands from the project directory or any of its subdirectories.\n\
-         Use `--` to run an application command whose name this CLI reserves, such as `dev` or `--help`.",
+         Use `--` to run an application command whose name this CLI reserves, such as `dev`, `deploy`, or `--help`.",
         bold("Usage:"),
         Tone::Accent.paint("laravel", colors),
         syntax("<COMMAND> [ARGS]..."),
@@ -118,8 +117,7 @@ fn help() -> String {
     )
 }
 
-/// Parse a CLI command such as `laravel new`, printing help or a parser error the way application
-/// commands do.
+/// Run the CLI's own command, an extension, or the application's command.
 fn run() -> Result<ExitCode> {
     style::install_theme();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -165,11 +163,14 @@ fn run() -> Result<ExitCode> {
         Some("extension") => return extension::manage(args.into_iter().skip(1)),
         _ => {}
     }
-    // An extension or a command one adds, or `help` and one of those, runs it...
     let help = args[0] == "help" && args.len() == 2;
+    if help && args[1] == "extension" {
+        return extension::manage([OsString::from("--help")]);
+    }
+    // An extension or a command one adds, or `help` and one of those, runs it...
     if let Some(entry) = args[usize::from(help)].to_str().and_then(extension::entry) {
         let args = if help { vec!["--help".into()] } else { args.split_off(1) };
-        return extension::run(entry, args);
+        return extension::run(entry, args, help);
     }
 
     let project = Project::require(&std::env::current_dir()?)?;

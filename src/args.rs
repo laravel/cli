@@ -58,6 +58,10 @@ fn parser_message(error: &clap::Error) -> String {
             )),
             _ => None,
         },
+        ErrorKind::InvalidSubcommand => match error.get(ContextKind::InvalidSubcommand) {
+            Some(ContextValue::String(command)) => Some(format!("unrecognized command `{command}`")),
+            _ => None,
+        },
         ErrorKind::InvalidValue => {
             argument(ContextKind::InvalidArg).map(|argument| format!("argument `{argument}` requires a value"))
         }

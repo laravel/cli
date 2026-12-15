@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::Engine;
 use toml_edit::DocumentMut;
 
-use crate::env;
-use crate::extension::Step;
 use crate::node::PackageManager;
 use crate::run::{self, succeed};
 use crate::{project, style, toolchain, update};
@@ -28,9 +27,10 @@ impl Stack {
         }
     }
 
-    /// The starter app's repository.
+    /// The starter app's repository under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
     fn repository(self) -> String {
-        update::github(self.github_repository())
+        let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
+        format!("{}/{}", base.trim_end_matches('/'), self.github_repository())
     }
 }
 
@@ -52,19 +52,15 @@ pub fn invalid_name(name: &str) -> Option<String> {
         .then(|| format!("`{}` already exists; choose another name", destination.display()))
 }
 
-/// Create the application. With `host` false, an extension finishes it elsewhere with
-/// [`steps`], so this machine needs neither npm nor Rust or Go.
-pub fn create(name: &str, stack: Stack, interactive: bool, host: bool) -> Result<PathBuf> {
+pub fn create(name: &str, stack: Stack, interactive: bool) -> Result<PathBuf> {
     if let Some(problem) = invalid_name(name) {
         bail!(problem);
     }
     let destination = std::env::current_dir()?.join(name);
-    if host {
-        // Check for a package manager first, so a missing one doesn't fail the command after
-        // installing Rust or Go...
-        PackageManager::preferred()?;
-        toolchain::ensure(stack, interactive)?;
-    }
+    // Pick the package manager first, so a missing one doesn't fail the command after installing
+    // Rust or Go...
+    let manager = PackageManager::preferred()?;
+    toolchain::ensure(stack, interactive)?;
 
     style::task("Downloading the starter app...", "Starter app downloaded", || {
         let repository = stack.repository();
@@ -76,26 +72,21 @@ pub fn create(name: &str, stack: Stack, interactive: bool, host: bool) -> Result
             stack,
             &format!("{repository}/archive/refs/tags/{tag}.tar.gz"),
             &destination,
-            host,
         );
         if result.is_err() {
             let _ = fs::remove_dir_all(&destination);
         }
         result
     })?;
-    if !host {
-        return Ok(destination);
-    }
-    // The starter's lockfile is npm's, but a new application can start with any of them...
-    let manager = PackageManager::preferred()?;
-    let name = manager.name();
+    let tool = manager.name();
     style::task(
-        &format!("Installing {name} dependencies..."),
-        &format!("{name} dependencies installed"),
+        &format!("Installing {tool} dependencies..."),
+        &format!("{tool} dependencies installed"),
         || {
-            let failure = format!("{name} couldn't install dependencies in `{}`", destination.display());
+            switch_package_manager(&destination, manager)?;
+            let failure = format!("{tool} couldn't install dependencies in `{}`", destination.display());
             succeed(&mut manager.install_dependencies(&destination), &failure)?;
-            // The application keeps the lockfile of the manager that installed it...
+            // The application keeps only the lockfile of the manager that installed it...
             if manager != PackageManager::Npm {
                 let _ = fs::remove_file(destination.join("package-lock.json"));
             }
@@ -120,56 +111,28 @@ pub fn create(name: &str, stack: Stack, interactive: bool, host: bool) -> Result
     Ok(destination)
 }
 
-/// The steps that finish an application [`create`] didn't build on this machine.
-pub fn steps(stack: Stack, destination: &Path) -> Result<Vec<Step>> {
-    let mut steps = Vec::new();
-    let compile = match stack {
-        Stack::Rust => Step::new(
-            "Compiling the application...",
-            "Application compiled",
-            &["cargo", "build"],
-        ),
-        Stack::Go => {
-            let module = framework(destination)?;
-            steps.push(Step::new(
-                "Updating the framework...",
-                "Framework updated",
-                &["go", "get", &module],
-            ));
-            Step::new(
-                "Compiling the application...",
-                "Application compiled",
-                &["go", "build", "-o", "app", "."],
-            )
+/// Make the starter app, which is set up for npm, use `manager`: its scripts run one another with
+/// `npm run`, and Yarn 2+ needs a `node_modules` for the programs they run.
+fn switch_package_manager(destination: &Path, manager: PackageManager) -> Result<()> {
+    if manager == PackageManager::Npm {
+        return Ok(());
+    }
+    let path = destination.join("package.json");
+    let manifest = fs::read_to_string(&path).context("the starter app has no `package.json`")?;
+    fs::write(&path, manifest.replace("npm run ", &format!("{} run ", manager.name())))?;
+    if manager == PackageManager::Yarn {
+        // An empty `yarn.lock` makes the application its own project, rather than part of one above...
+        for (file, contents) in [(".yarnrc.yml", "nodeLinker: node-modules\n"), ("yarn.lock", "")] {
+            if !destination.join(file).exists() {
+                fs::write(destination.join(file), contents)?;
+            }
         }
-    };
-    steps.extend([
-        Step::new(
-            "Installing npm dependencies...",
-            "npm dependencies installed",
-            &["npm", "install", "--no-audit", "--no-fund", "--loglevel=error"],
-        ),
-        compile,
-        Step::new(
-            "Running database migrations...",
-            "Database migrated",
-            &["laravel", "migrate"],
-        ),
-    ]);
-    Ok(steps)
-}
-
-/// The newest `go.laravel.com` compatible with the one the starter's `go.mod` requires, for `go get`.
-fn framework(destination: &Path) -> Result<String> {
-    let query = fs::read_to_string(destination.join("go.mod"))
-        .ok()
-        .and_then(|manifest| compatible_framework(&manifest))
-        .context("the starter app isn't a Laravel Go application")?;
-    Ok(format!("go.laravel.com@{query}"))
+    }
+    Ok(())
 }
 
 /// Unpack the starter app's `archive` into `destination` and name the application `name`.
-fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path, host: bool) -> Result<()> {
+fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path) -> Result<()> {
     download(archive, destination)?;
 
     match stack {
@@ -186,18 +149,20 @@ fn scaffold(name: &str, stack: Stack, archive: &str, destination: &Path, host: b
         // Cargo resolves the Rust starter's `laravel-rust` to its newest compatible release, but Go
         // builds with the exact version `go.mod` requires, so ask Go for the newest compatible one...
         Stack::Go => {
-            let module = framework(destination)?;
-            if host {
-                let mut go = run::tool("go");
-                go.args(["get", &module]).current_dir(destination);
-                succeed(&mut go, &format!("Go couldn't get `{module}`"))?;
-            }
+            let query = fs::read_to_string(destination.join("go.mod"))
+                .ok()
+                .and_then(|manifest| compatible_framework(&manifest))
+                .context("the starter app isn't a Laravel Go application")?;
+            let module = format!("go.laravel.com@{query}");
+            let mut go = run::tool("go");
+            go.args(["get", &module]).current_dir(destination);
+            succeed(&mut go, &format!("Go couldn't get `{module}`"))?;
         }
     }
 
     let example =
         fs::read_to_string(destination.join(".env.example")).context("the starter app has no `.env.example`")?;
-    fs::write(destination.join(".env"), env::with_key(&example)?)?;
+    fs::write(destination.join(".env"), with_key(&example)?)?;
     Ok(())
 }
 
@@ -250,4 +215,58 @@ fn download(archive: &str, destination: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `.env.example` with a new `APP_KEY`, in the form `key:generate` writes.
+fn with_key(example: &str) -> Result<String> {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|error| anyhow::anyhow!("couldn't generate an application key: {error}"))?;
+    let line = format!(
+        "APP_KEY=base64:{}",
+        base64::engine::general_purpose::STANDARD.encode(key)
+    );
+    let mut replaced = false;
+    let mut env = example
+        .lines()
+        .map(|existing| match existing {
+            "APP_KEY=" if !replaced => {
+                replaced = true;
+                line.as_str()
+            }
+            existing => existing,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    env.push('\n');
+    if !replaced {
+        env.push_str(&line);
+        env.push('\n');
+    }
+    Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_the_starter_app_at_the_package_manager() {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = "{\"scripts\": {\"dev\": \"concurrently \\\"npm run dev:server\\\"\"}}";
+        fs::write(app.path().join("package.json"), manifest).unwrap();
+
+        switch_package_manager(app.path(), PackageManager::Npm).unwrap();
+        assert_eq!(fs::read_to_string(app.path().join("package.json")).unwrap(), manifest);
+
+        switch_package_manager(app.path(), PackageManager::Yarn).unwrap();
+        assert_eq!(
+            fs::read_to_string(app.path().join("package.json")).unwrap(),
+            manifest.replace("npm run", "yarn run")
+        );
+        assert_eq!(
+            fs::read_to_string(app.path().join(".yarnrc.yml")).unwrap(),
+            "nodeLinker: node-modules\n"
+        );
+        assert_eq!(fs::read_to_string(app.path().join("yarn.lock")).unwrap(), "");
+    }
 }

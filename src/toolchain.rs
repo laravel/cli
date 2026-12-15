@@ -54,6 +54,21 @@ pub fn path() -> OsString {
     std::env::join_paths(paths).unwrap_or(current)
 }
 
+/// `program` on [`path`], from the first directory that has it.
+pub fn find(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&path()).find_map(|directory| find_in(&directory, program))
+}
+
+/// `program` in `directory`: on Windows, its `.exe`, or the `.cmd` launcher a Node.js package
+/// manager writes for one.
+pub fn find_in(directory: &Path, program: &str) -> Option<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+    suffixes
+        .iter()
+        .map(|suffix| directory.join(format!("{program}{suffix}")))
+        .find(|path| path.is_file())
+}
+
 /// Make sure the compiler a `stack` application needs runs, offering to install it in a terminal.
 pub fn ensure(stack: Stack, interactive: bool) -> Result<()> {
     let (name, program, download) = about(stack);
@@ -225,8 +240,7 @@ fn platform() -> Result<(&'static str, &'static str)> {
     Ok((os, arch))
 }
 
-/// Download `url` to `destination`.
-pub fn download(url: &str, destination: &Path) -> Result<()> {
+fn download(url: &str, destination: &Path) -> Result<()> {
     succeed(
         Command::new("curl")
             .args(["-fsSL", "--connect-timeout", "30", "-o"])
@@ -236,8 +250,7 @@ pub fn download(url: &str, destination: &Path) -> Result<()> {
     )
 }
 
-/// The file's SHA-256 digest in lowercase hex.
-pub fn sha256(path: &Path) -> Result<String> {
+fn sha256(path: &Path) -> Result<String> {
     let digest = Sha256::digest(fs::read(path)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }

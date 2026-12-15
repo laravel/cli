@@ -867,7 +867,18 @@ fn optional<T>(result: Result<T>) -> Option<T> {
 
 /// Rewrite each line of `file` that `replace` returns a new line for.
 fn replace_lines(file: &Path, replace: impl Fn(&str) -> Option<String>) {
-    let _ = crate::env::edit(file, replace);
+    let Ok(contents) = fs::read_to_string(file) else {
+        return;
+    };
+    let mut updated: String = contents
+        .lines()
+        .map(|line| replace(line).unwrap_or_else(|| line.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if contents.ends_with('\n') {
+        updated.push('\n');
+    }
+    let _ = fs::write(file, updated);
 }
 
 /// Every file under `directory`.

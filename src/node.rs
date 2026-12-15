@@ -63,7 +63,8 @@ impl PackageManager {
             .filter(|name| !name.is_empty())
         {
             return match Self::named(&name) {
-                Some(manager) => Ok(manager),
+                Some(manager) if manager.is_installed() => Ok(manager),
+                Some(_) => bail!("`LARAVEL_CLI_PACKAGE_MANAGER` is `{name}`, which isn't installed"),
                 None => bail!("`LARAVEL_CLI_PACKAGE_MANAGER` is `{name}`; use `npm`, `pnpm`, `bun`, or `yarn`"),
             };
         }
@@ -82,27 +83,36 @@ impl PackageManager {
     }
 
     fn is_installed(self) -> bool {
-        let mut programs = vec![crate::run::program(self.name())];
-        if cfg!(windows) {
-            programs.push(format!("{}.exe", self.name()));
-        }
-        std::env::split_paths(&crate::toolchain::path())
-            .any(|directory| programs.iter().any(|program| directory.join(program).is_file()))
+        crate::toolchain::find(self.name()).is_some()
+    }
+
+    /// A command running the package manager: the program found on `PATH`, which on Windows may be
+    /// its `.exe` or its `.cmd` launcher.
+    fn command(self) -> Command {
+        let mut command = match crate::toolchain::find(self.name()) {
+            Some(program) => Command::new(program),
+            None => Command::new(crate::run::program(self.name())),
+        };
+        command.env("PATH", crate::toolchain::path());
+        command
     }
 
     /// A command that installs the dependencies of the application at `root`.
     pub fn install_dependencies(self, root: &Path) -> Command {
-        let mut command = crate::run::tool(self.name());
+        let mut command = self.command();
         command.arg("install").current_dir(root);
-        if self == Npm {
-            command.args(["--no-audit", "--no-fund", "--loglevel=error"]);
-        }
+        match self {
+            Npm => command.args(["--no-audit", "--no-fund", "--loglevel=error"]),
+            // An install writes the lockfile, which Yarn 2+ refuses in CI by default...
+            Yarn => command.env("YARN_ENABLE_IMMUTABLE_INSTALLS", "false"),
+            Pnpm | Bun => &mut command,
+        };
         command
     }
 
     /// A command that runs the `script` in the `package.json` of the application at `root`.
     pub fn run(self, script: &str, root: &Path) -> Command {
-        let mut command = crate::run::tool(self.name());
+        let mut command = self.command();
         command.args(["run", script]).current_dir(root);
         command
     }
@@ -110,11 +120,13 @@ impl PackageManager {
     /// A command that installs `package`, such as `@laravel/cloud-cli@1.2.3`, and its production
     /// dependencies into `directory`, which holds a `package.json` of its own.
     pub fn add(self, package: &str, directory: &Path, registry: Option<&str>) -> Command {
-        let mut command = crate::run::tool(self.name());
+        let mut command = self.command();
         command.current_dir(directory);
         match self {
             Npm => command.args(["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"]),
-            Pnpm => command.args(["add", "--prod", "--ignore-workspace"]),
+            // pnpm's links are absolute on Windows, so they'd break when the CLI moves the
+            // installed copy into place; a hoisted `node_modules` has none...
+            Pnpm => command.args(["add", "--prod", "--ignore-workspace", "--config.node-linker=hoisted"]),
             Bun => command.args(["add", "--production"]),
             // Yarn 2+ would otherwise use Plug'n'Play, which writes no `node_modules/.bin`...
             Yarn => command
@@ -125,20 +137,14 @@ impl PackageManager {
         command.arg(package);
         if let Some(registry) = registry {
             match self {
-                Yarn => command.env("YARN_NPM_REGISTRY_SERVER", registry),
+                // Yarn 1 reads `YARN_REGISTRY`, and Yarn 2+ `YARN_NPM_REGISTRY_SERVER`...
+                Yarn => command
+                    .env("YARN_REGISTRY", registry)
+                    .env("YARN_NPM_REGISTRY_SERVER", registry),
                 Npm | Pnpm | Bun => command.arg(format!("--registry={registry}")),
             };
         }
         command
-    }
-
-    pub fn update(self, package: &str) -> String {
-        match self {
-            Npm => format!("npm install {package}@latest"),
-            Pnpm => format!("pnpm update --latest {package}"),
-            Yarn => format!("yarn up {package}"),
-            Bun => format!("bun update --latest {package}"),
-        }
     }
 }
 

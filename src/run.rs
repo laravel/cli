@@ -31,7 +31,7 @@ impl std::error::Error for Failed {}
 /// A tool's program name, which on Windows is the `.cmd` or `.bat` shim the tool installs.
 pub fn program(tool: &str) -> String {
     match tool {
-        "npm" | "npx" | "pnpm" | "yarn" if cfg!(windows) => format!("{tool}.cmd"),
+        "npm" | "npx" if cfg!(windows) => format!("{tool}.cmd"),
         "composer" | "herd" | "valet" if cfg!(windows) => format!("{tool}.bat"),
         tool => tool.to_owned(),
     }
@@ -63,16 +63,13 @@ pub fn succeed(command: &mut Command, failure: &str) -> Result<()> {
 /// Run an application command: Artisan for PHP, or the application's binary for Rust and Go, built
 /// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
-    if let Some(command) = crate::extension::takeover(project, Some(&args))? {
-        return crate::extension::launch(command);
-    }
     let built = match project {
         Project::Rust(root) => build_rust(root, true),
         Project::Go(root) => build_go(root, true),
         Project::Php(root) => {
             let mut command = Command::new(program("php"));
             command.arg("artisan").args(args).current_dir(root);
-            return crate::extension::run_wrapped(project, command);
+            return replace(command);
         }
     };
     let executable = match built {
@@ -89,24 +86,21 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     };
     let mut command = Command::new(executable);
     command.args(args).current_dir(project.root());
-    crate::extension::run_wrapped(project, command)
+    replace(command)
 }
 
 /// Run the project's `dev` script with its package manager, or `composer run dev` for PHP, which
 /// starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
-    if let Some(command) = crate::extension::takeover(project, None)? {
-        return crate::extension::launch(command);
-    }
     let command = match project {
-        Project::Php(_) => {
+        Project::Php(root) => {
             let mut composer = tool("composer");
-            composer.args(["run", "dev"]).current_dir(project.root());
+            composer.args(["run", "dev"]).current_dir(root);
             composer
         }
-        Project::Rust(_) | Project::Go(_) => PackageManager::for_app(project.root())?.run("dev", project.root()),
+        Project::Rust(root) | Project::Go(root) => PackageManager::for_app(root)?.run("dev", root),
     };
-    crate::extension::run_wrapped(project, command)
+    replace(command)
 }
 
 /// Build the application's binary, showing compiler errors only when the build fails.

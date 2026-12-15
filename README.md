@@ -103,12 +103,13 @@ cd example-app
 laravel dev
 ```
 
-In a PHP application, `laravel dev` runs `composer run dev`. In a Rust or Go application, it runs `npm run dev`.
+In a PHP application, `laravel dev` runs `composer run dev`. In a Rust or Go application, it runs the `dev` script with the application's package manager: the one `packageManager` in `package.json` names, or else the one its lockfile belongs to.
 
-Because the CLI reserves `new` and `dev`, along with `--help` and `--version`, prefix an application command with `--` if it shares one of those names:
+Because the CLI reserves `new`, `dev`, and `extension`, the names of extensions and their commands (`cloud`, `deploy`, and `ship`), and `--help` and `--version`, prefix an application command with `--` if it shares one of those names:
 
 ```shell
 laravel -- dev
+laravel -- deploy
 laravel -- --help
 ```
 
@@ -131,7 +132,7 @@ Extensions are Laravel-supported tools that run as `laravel <name>`. Install one
 
 ### Laravel Cloud
 
-Laravel Cloud's CLI deploys and manages your application on Laravel Cloud. `laravel extension install cloud` installs it with npm, and an application that depends on `@laravel/cloud-cli` runs its own copy.
+Laravel Cloud's CLI deploys and manages your application on Laravel Cloud. `laravel extension install cloud` installs its npm package with the first of npm, pnpm, Bun, and Yarn that's installed, and an application that depends on `@laravel/cloud-cli` runs its own copy.
 
 ```shell
 laravel extension install cloud
