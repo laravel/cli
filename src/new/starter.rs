@@ -28,8 +28,7 @@ impl Stack {
 
     /// The starter app's repository under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
     fn repository(self) -> String {
-        let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
-        format!("{}/{}", base.trim_end_matches('/'), self.github_repository())
+        update::repository(self.github_repository())
     }
 }
 

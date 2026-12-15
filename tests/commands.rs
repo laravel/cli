@@ -861,3 +861,82 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
             .unwrap(),
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn self_update_runs_the_installer_only_when_a_newer_release_exists() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let github = GitHub::new();
+    let releases = github.path().join("site/laravel/cli-releases");
+    let bin = github.path().join("bin");
+    let log = github.path().join("installer.log");
+    let offline = github.path().join("offline");
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let curl = std::env::split_paths(&system)
+        .map(|directory| directory.join("curl"))
+        .find(|curl| curl.is_file())
+        .unwrap();
+    // Stand in for laravel.com: serve an installer that logs its run, or fail like an unreachable host...
+    write(
+        &bin.join("curl"),
+        &format!(
+            "#!/bin/sh\n\
+             case \"$*\" in *laravel.com/install.sh*)\n\
+             [ -e {offline:?} ] && exit 6\n\
+             echo 'echo installed >> {log}'\n\
+             exit 0;;\n\
+             esac\n\
+             exec {curl:?} \"$@\"\n",
+            offline = offline.display().to_string(),
+            log = log.display(),
+            curl = curl.display().to_string(),
+        ),
+    );
+    fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&system))).unwrap();
+    let self_update = || {
+        let mut command = laravel(github.path());
+        command
+            .arg("self-update")
+            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+            .env("HOME", github.path().join("home"))
+            .env("PATH", &path);
+        command.output().unwrap()
+    };
+    let cache = github.path().join("home/.laravel/latest-version");
+
+    let current = env!("CARGO_PKG_VERSION");
+    github.redirect_latest(&releases, &format!("releases/tag/v{current}"));
+    let output = successful(self_update());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("The Laravel CLI is up to date (version {current}).\n")
+    );
+    assert!(!log.exists());
+
+    github.redirect_latest(&releases, "releases/tag/v999.0.0");
+    fs::write(&offline, "").unwrap();
+    let output = self_update();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).starts_with("couldn't update the Laravel CLI"),
+        "{output:?}"
+    );
+    assert!(!log.exists());
+    assert!(!cache.exists());
+
+    fs::remove_file(&offline).unwrap();
+    let output = successful(self_update());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("CLI updated to version 999.0.0"), "{stderr}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "installed\n");
+    assert_eq!(fs::read_to_string(&cache).unwrap(), "999.0.0");
+
+    let output = laravel(github.path()).args(["self-update", "now"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("the `self-update` command takes no arguments"),
+        "{output:?}"
+    );
+}

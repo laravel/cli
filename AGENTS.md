@@ -14,11 +14,12 @@ The crate is `laravel-cli`, the binary is `laravel`, and it's written in Rust. I
     - In a Rust app (lib named `app` that depends on `laravel-rust`), it runs `cargo build` with Cargo's output captured, then execs the built binary. Compiler output appears only when the build fails, and a spinner appears only when the build takes longer than a second.
     - In a Go app (`go.mod` requires `go.laravel.com`), it does the same with `go build -o app`.
     - In a PHP app (`artisan` file plus `composer.json` requiring `laravel/framework`), it execs `php artisan <command>`.
-    - `laravel dev` runs `npm run dev`, or `composer run dev` for PHP. The CLI reserves `new` and `dev`, and `laravel -- <command>` reaches an application command with one of those names.
+    - `laravel dev` runs `npm run dev`, or `composer run dev` for PHP. The CLI reserves `new`, `dev`, and `self-update`, and `laravel -- <command>` reaches an application command with one of those names.
 - **Agent mode** ([src/agent.rs](src/agent.rs)): when laravel/agent-detector's environment variables say a coding agent is running `laravel new`, the CLI asks no questions, logs progress to a file, and prints one JSON line with the result.
 - **Install ping** ([src/new/mod.rs](src/new/mod.rs)): once `laravel new` has chosen a language and finished prompting, it sends a best-effort `GET` request to `https://laravel.com/new-install` (overridable via `LARAVEL_CLI_NEW_INSTALL_URL`) with `User-Agent: Laravel Installer`, `X-Language` (`php`, `rust`, or `go`), and `X-Agent` when a known coding agent is detected.
 - **Star prompt** ([src/new/star.rs](src/new/star.rs)): in a terminal, after the application is created and before the "Application ready" callout, `laravel new` offers to star the starter app's GitHub repository (`laravel/rust`, `laravel/go`, `laravel/laravel`, the chosen Laravel starter kit, or a community kit given as a GitHub URL) through `gh`. It skips the question when `gh` is missing or signed out, the repository is already starred, or the developer declined that repository before (recorded in `~/.laravel/declined-stars`). Every `gh` call has a five-second limit, and failures never fail the installation.
 - **Update notice** ([src/update.rs](src/update.rs)): `laravel new` checks the same `releases/latest` redirect for laravel/cli-releases (cached in `~/.laravel/latest-version`) and offers to reinstall through laravel.com/install.sh.
+- **`laravel self-update`** ([src/update.rs](src/update.rs)) checks that redirect without the cache and, when a newer release exists, reinstalls through the same installer. It warns when the CLI that ran isn't the one in `~/.laravel/bin`, since the installer only replaces that one.
 
 The other modules are [src/main.rs](src/main.rs) (argument dispatch, help, and clap error rewording), [src/prompt.rs](src/prompt.rs) (cliclack prompts and cancellation), and [src/style.rs](src/style.rs) (output that matches Laravel Rust's console palette, since the CLI doesn't depend on the framework).
 
@@ -38,7 +39,7 @@ cargo fmt
 
 `rust-toolchain.toml` pins the toolchain that release builds use. `rustfmt.toml` sets `max_width = 120`.
 
-The tests in [tests/commands.rs](tests/commands.rs) run the real binary. Tests that create applications serve starter releases and tag archives from a local HTTP server and point `LARAVEL_CLI_REPOSITORIES` at it instead of `https://github.com`. They also put a fake `npm` on `PATH` and use a temporary `HOME`. Go and PHP tests need `go` and `php` installed.
+The tests in [tests/commands.rs](tests/commands.rs) run the real binary. Tests that create applications or update the CLI serve releases and tag archives from a local HTTP server and point `LARAVEL_CLI_REPOSITORIES` at it instead of `https://github.com`. They also put a fake `npm` on `PATH` and use a temporary `HOME`. Go and PHP tests need `go` and `php` installed.
 
 If you run the tests or the CLI from inside a coding agent, unset the agent's environment variables first (such as `env -u AI_AGENT -u CLAUDECODE cargo test`). Otherwise the CLI switches to agent mode and the tests that expect prompts or normal output fail.
 
