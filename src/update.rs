@@ -101,11 +101,19 @@ pub fn repository(repository: &str) -> String {
 fn install() -> Result<()> {
     #[cfg(windows)]
     let (mut command, moved) = {
-        // Windows can't overwrite a running program, but it can rename one...
+        // Windows can't overwrite a running program, but it can rename one. The installer only replaces the CLI in
+        // `~/.laravel/bin`, so a copy installed elsewhere stays where it is...
         let current = std::env::current_exe()?;
-        let moved = current.with_extension("old.exe");
-        let _ = std::fs::remove_file(&moved);
-        std::fs::rename(&current, &moved).context("couldn't move the current CLI aside")?;
+        let installed = std::fs::canonicalize(installed_path()?).ok();
+        let moved = match std::fs::canonicalize(&current) {
+            Ok(running) if installed.as_ref() == Some(&running) => {
+                let moved = current.with_extension("old.exe");
+                let _ = std::fs::remove_file(&moved);
+                std::fs::rename(&current, &moved).context("couldn't move the current CLI aside")?;
+                Some((moved, current))
+            }
+            _ => None,
+        };
         let mut command = Command::new("powershell");
         command.args([
             "-ExecutionPolicy",
@@ -113,19 +121,25 @@ fn install() -> Result<()> {
             "-c",
             "irm https://laravel.com/install.ps1 | iex",
         ]);
-        (command, (moved, current))
+        (command, moved)
     };
     #[cfg(not(windows))]
     let mut command = {
+        // A pipeline's status is its last command's, and `sh` succeeds on the empty script a failed download leaves...
         let mut command = Command::new("sh");
-        command.args(["-c", "curl -fsSL https://laravel.com/install.sh | sh"]);
+        command.args([
+            "-c",
+            "script=$(curl -fsSL https://laravel.com/install.sh) && printf '%s\\n' \"$script\" | sh",
+        ]);
         command
     };
 
     let output = command.output().context("couldn't run the installer")?;
     if !output.status.success() {
         #[cfg(windows)]
-        let _ = std::fs::rename(&moved.0, &moved.1);
+        if let Some((moved, current)) = moved {
+            let _ = std::fs::rename(moved, current);
+        }
         anyhow::bail!(
             "couldn't update the Laravel CLI\n{}",
             String::from_utf8_lossy(&output.stderr).trim()
