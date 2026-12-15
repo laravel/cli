@@ -1,10 +1,10 @@
 //! `laravel extension`: install, list, upgrade, and remove extensions. Each installed extension
-//! has a directory in `~/.laravel/extensions` holding its release archive's files and an
-//! `installed.toml` that records the version.
+//! has a directory in `~/.laravel/extensions` holding its release archive's files, or the npm
+//! package npm installed there, and an `installed.toml` that records the version.
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 use toml_edit::DocumentMut;
 
 use super::{Extension, REGISTRY, Source};
+use crate::node::PackageManager;
 use crate::project::Project;
 use crate::run::succeed;
 use crate::style::{self, Colors, Tone};
@@ -47,14 +48,6 @@ enum Action {
         /// The extension's name
         name: String,
     },
-    /// Print messages in the CLI's style on one timeline, for extensions to call through
-    /// `$LARAVEL_CLI`: `ui success "Sail installed." info "Run laravel dev."`
-    #[command(hide = true)]
-    Ui {
-        /// Pairs of `info`, `success`, `warn`, or `error` and a message
-        #[arg(required = true, num_args = 2..)]
-        notes: Vec<String>,
-    },
 }
 
 /// The version `laravel extension install` installed.
@@ -73,27 +66,8 @@ pub fn manage(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
         Action::List => list()?,
         Action::Upgrade { name } => upgrade(name.as_deref())?,
         Action::Remove { name } => remove(named(&name)?)?,
-        Action::Ui { notes } => ui(&notes)?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn ui(notes: &[String]) -> Result<()> {
-    ensure!(
-        notes.len().is_multiple_of(2),
-        "each message needs a kind: `info`, `success`, `warn`, or `error`"
-    );
-    for pair in notes.chunks(2) {
-        let print: fn(&String) = match pair[0].as_str() {
-            "info" => |message| style::info(message),
-            "success" => |message| style::success(message),
-            "warn" => |message| style::warn(message),
-            "error" => |message| style::error(message),
-            kind => bail!("`{kind}` isn't a kind of message; use `info`, `success`, `warn`, or `error`"),
-        };
-        print(&pair[1]);
-    }
-    Ok(())
 }
 
 fn named(name: &str) -> Result<&'static Extension> {
@@ -109,7 +83,6 @@ pub fn directory(extension: &Extension) -> Result<PathBuf> {
         .join(extension.name))
 }
 
-/// The version `laravel extension install` installed, if it did.
 pub fn installed(extension: &Extension) -> Result<Option<Installed>> {
     let path = directory(extension)?.join("installed.toml");
     let Ok(contents) = fs::read_to_string(&path) else {
@@ -130,16 +103,6 @@ pub fn installed(extension: &Extension) -> Result<Option<Installed>> {
 
 /// Install the extension's latest version, or `pin` and keep it when upgrading.
 pub fn install(extension: &Extension, pin: Option<&str>) -> Result<()> {
-    if pin.is_none()
-        && let Some(path) = extension.checkout_copy()
-    {
-        style::success(format!(
-            "{} runs from this CLI's source in `{}`.",
-            extension.title,
-            path.parent().unwrap_or(&path).display()
-        ));
-        return Ok(());
-    }
     let version = match pin {
         Some(version) => version.trim_start_matches('v').to_owned(),
         None => latest(extension)?,
@@ -165,11 +128,19 @@ fn install_version(extension: &Extension, version: &str, pinned: bool) -> Result
             let _ = fs::remove_dir_all(&staging);
             fs::create_dir(&staging).with_context(|| format!("couldn't create `{}`", staging.display()))?;
             let result = unpack(extension, version, pinned, &staging).and_then(|files| {
+                // Move the installed copy aside rather than delete it, so a failure keeps it...
+                let previous = staging.join("previous");
                 if directory.exists() {
-                    fs::remove_dir_all(&directory)
-                        .with_context(|| format!("couldn't remove `{}`", directory.display()))?;
+                    fs::rename(&directory, &previous)
+                        .with_context(|| format!("couldn't replace `{}`", directory.display()))?;
                 }
-                fs::rename(&files, &directory).with_context(|| format!("couldn't create `{}`", directory.display()))
+                fs::rename(&files, &directory)
+                    .with_context(|| format!("couldn't create `{}`", directory.display()))
+                    .inspect_err(|_| {
+                        if previous.exists() {
+                            let _ = fs::rename(&previous, &directory);
+                        }
+                    })
             });
             let _ = fs::remove_dir_all(&staging);
             result
@@ -177,10 +148,59 @@ fn install_version(extension: &Extension, version: &str, pinned: bool) -> Result
     )
 }
 
+/// Install `version` into `staging` with an `installed.toml`, returning the directory that holds
+/// its files: from the release's archive, or with npm for a tool only its npm package ships.
+fn unpack(extension: &Extension, version: &str, pinned: bool, staging: &Path) -> Result<PathBuf> {
+    let mut document = DocumentMut::new();
+    document["version"] = toml_edit::value(version);
+    document["pinned"] = toml_edit::value(pinned);
+    let files = match &extension.release {
+        Some(release) => unpack_release(extension, release, version, staging, &mut document)?,
+        None => unpack_node(extension, version, staging, &mut document)?,
+    };
+    fs::write(files.join("installed.toml"), document.to_string())?;
+    Ok(files)
+}
+
+/// Install the extension's Node.js package at `version` into `staging` with the package manager
+/// that's installed, which checks the package against the registry's integrity hash.
+fn unpack_node(extension: &Extension, version: &str, staging: &Path, document: &mut DocumentMut) -> Result<PathBuf> {
+    let package = extension
+        .node
+        .with_context(|| format!("{} has no release to install", extension.title))?;
+    let manager = PackageManager::preferred()?;
+    let files = staging.join("files");
+    fs::create_dir(&files)?;
+    // A project of its own, so the package manager installs here rather than in a project above...
+    fs::write(files.join("package.json"), "{\n  \"private\": true\n}\n")?;
+    if manager == PackageManager::Yarn {
+        fs::write(files.join("yarn.lock"), "")?;
+    }
+    let registry = std::env::var("LARAVEL_CLI_NPM_REGISTRY").ok();
+    let mut install = manager.add(&format!("{package}@{version}"), &files, registry.as_deref());
+    succeed(
+        &mut install,
+        &format!("{} couldn't install `{package}@{version}`", manager.name()),
+    )?;
+    let program = extension.program;
+    ensure!(
+        extension.program_in(&crate::node::bin(&files)).is_some(),
+        "`{package}` has no `{program}` program"
+    );
+    document["package"] = toml_edit::value(package);
+    document["manager"] = toml_edit::value(manager.name());
+    Ok(files)
+}
+
 /// Download the release's archive into `staging`, check it against the release's checksums, and
-/// extract it with an `installed.toml`, returning the directory that holds the files.
-fn unpack(extension: &Extension, version: &str, pinned: bool, staging: &std::path::Path) -> Result<PathBuf> {
-    let release = &extension.release;
+/// extract it.
+fn unpack_release(
+    extension: &Extension,
+    release: &super::Release,
+    version: &str,
+    staging: &Path,
+    document: &mut DocumentMut,
+) -> Result<PathBuf> {
     let archive = release
         .archive
         .with_context(|| format!("{} isn't available for this platform", extension.title))?;
@@ -193,14 +213,18 @@ fn unpack(extension: &Extension, version: &str, pinned: bool, staging: &std::pat
     let file = staging.join(archive);
     toolchain::download(&format!("{base}/{archive}"), &file)?;
     let checksums = staging.join("checksums");
-    toolchain::download(&format!("{base}/{}", release.checksums), &checksums)?;
+    toolchain::download(&format!("{base}/{}", (release.checksums)(archive)), &checksums)?;
     let checksums = fs::read_to_string(&checksums)?;
+    // Lines in `sha256sum`'s format, or a bare hash in a file for one archive...
     let expected = checksums
         .lines()
         .find_map(|line| {
             let mut words = line.split_whitespace();
             let hash = words.next()?;
-            (words.next()?.trim_start_matches('*') == archive).then(|| hash.to_ascii_lowercase())
+            words
+                .next()
+                .is_none_or(|name| name.trim_start_matches('*') == archive)
+                .then(|| hash.to_ascii_lowercase())
         })
         .with_context(|| format!("{} {version} has no checksum for `{archive}`", extension.title))?;
     let sha256 = toolchain::sha256(&file)?;
@@ -216,29 +240,35 @@ fn unpack(extension: &Extension, version: &str, pinned: bool, staging: &std::pat
         &format!("couldn't extract `{archive}`"),
     )?;
     let program = format!("{}{}", extension.program, std::env::consts::EXE_SUFFIX);
+    // dist's archives hold their files in one directory named after the archive...
+    let files = match fs::read_dir(&files)?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>()[..]
+    {
+        [ref only] if only.is_dir() && !files.join(&program).is_file() => only.clone(),
+        _ => files,
+    };
     ensure!(files.join(&program).is_file(), "`{archive}` has no `{program}`");
 
-    let mut document = DocumentMut::new();
-    document["version"] = toml_edit::value(version);
-    document["pinned"] = toml_edit::value(pinned);
     document["archive"] = toml_edit::value(archive);
     document["sha256"] = toml_edit::value(sha256);
-    fs::write(files.join("installed.toml"), document.to_string())?;
     Ok(files)
 }
 
 /// The extension's latest version: its npm package's under `LARAVEL_CLI_NPM_REGISTRY`, which
 /// defaults to npm's registry, or else its repository's latest release.
 fn latest(extension: &Extension) -> Result<String> {
-    let Some(npm) = extension.npm else {
-        let repository = update::github(extension.release.repository);
+    let Some(package) = extension.node else {
+        let release = extension.release.as_ref().context("the extension has no release")?;
+        let repository = update::github(release.repository);
         let tag = update::latest_release(&repository, 30)?
             .with_context(|| format!("`{repository}` has no stable release yet"))?;
         return Ok(tag.trim_start_matches('v').to_owned());
     };
     let registry =
         std::env::var("LARAVEL_CLI_NPM_REGISTRY").unwrap_or_else(|_| "https://registry.npmjs.org".to_owned());
-    let url = format!("{}/{npm}/latest", registry.trim_end_matches('/'));
+    let url = format!("{}/{package}/latest", registry.trim_end_matches('/'));
     let output = Command::new("curl")
         .args(["-fsSL", "--max-time", "30", &url])
         .output()
@@ -267,11 +297,11 @@ fn list() -> Result<()> {
     for extension in REGISTRY {
         let status = match extension.locate(root)? {
             Some(tool) => match tool.source {
-                Source::Application { version } => format!("{version}, the application's copy"),
+                Source::Application { version, .. } => format!("{version}, the application's copy"),
                 Source::Installed(Installed { version, pinned: true }) => format!("{version}, pinned"),
                 Source::Installed(Installed { version, .. }) => version,
+                Source::Local => format!("`{}`, from `{}`", tool.path.display(), extension.local_variable()),
                 Source::Path => format!("`{}`", tool.path.display()),
-                Source::Checkout => "the CLI's source".to_owned(),
             },
             None => "not installed".to_owned(),
         };

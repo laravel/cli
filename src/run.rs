@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::node::PackageManager;
 use crate::project::Project;
 use crate::style::Colors;
 
@@ -30,7 +31,7 @@ impl std::error::Error for Failed {}
 /// A tool's program name, which on Windows is the `.cmd` or `.bat` shim the tool installs.
 pub fn program(tool: &str) -> String {
     match tool {
-        "npm" | "npx" if cfg!(windows) => format!("{tool}.cmd"),
+        "npm" | "npx" | "pnpm" | "yarn" if cfg!(windows) => format!("{tool}.cmd"),
         "composer" | "herd" | "valet" if cfg!(windows) => format!("{tool}.bat"),
         tool => tool.to_owned(),
     }
@@ -63,7 +64,7 @@ pub fn succeed(command: &mut Command, failure: &str) -> Result<()> {
 /// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     if let Some(command) = crate::extension::takeover(project, Some(&args))? {
-        return replace(command);
+        return crate::extension::launch(command);
     }
     let built = match project {
         Project::Rust(root) => build_rust(root, true),
@@ -71,7 +72,7 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
         Project::Php(root) => {
             let mut command = Command::new(program("php"));
             command.arg("artisan").args(args).current_dir(root);
-            return replace(crate::extension::wrap(project, command)?);
+            return crate::extension::run_wrapped(project, command);
         }
     };
     let executable = match built {
@@ -88,20 +89,24 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     };
     let mut command = Command::new(executable);
     command.args(args).current_dir(project.root());
-    replace(crate::extension::wrap(project, command)?)
+    crate::extension::run_wrapped(project, command)
 }
 
-/// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
+/// Run the project's `dev` script with its package manager, or `composer run dev` for PHP, which
+/// starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
     if let Some(command) = crate::extension::takeover(project, None)? {
-        return replace(command);
+        return crate::extension::launch(command);
     }
-    let mut command = match project {
-        Project::Php(_) => tool("composer"),
-        Project::Rust(_) | Project::Go(_) => tool("npm"),
+    let command = match project {
+        Project::Php(_) => {
+            let mut composer = tool("composer");
+            composer.args(["run", "dev"]).current_dir(project.root());
+            composer
+        }
+        Project::Rust(_) | Project::Go(_) => PackageManager::for_app(project.root())?.run("dev", project.root()),
     };
-    command.args(["run", "dev"]).current_dir(project.root());
-    replace(crate::extension::wrap(project, command)?)
+    crate::extension::run_wrapped(project, command)
 }
 
 /// Build the application's binary, showing compiler errors only when the build fails.
@@ -224,17 +229,6 @@ fn exit_code(output: &Output) -> u8 {
 
 /// Replace this process with `command` on Unix, preserving terminal and signal handling. Windows
 /// waits for it instead.
-pub fn replace(mut command: Command) -> Result<ExitCode> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec()).context("couldn't start the application command")
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().context("couldn't start the application command")?;
-        Ok(ExitCode::from(
-            status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1),
-        ))
-    }
+pub fn replace(command: Command) -> Result<ExitCode> {
+    crate::process::replace(command, "couldn't start the application command")
 }

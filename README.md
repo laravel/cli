@@ -129,14 +129,15 @@ To learn more about the repository layout, module responsibilities, and test set
 
 Extensions are Laravel-supported tools that run as `laravel <name>`. Install one with `laravel extension install <name>`, and see each extension and its version with `laravel extension list`. `laravel extension upgrade` updates installed extensions, and `laravel extension remove <name>` removes one.
 
-### Sail
+### Laravel Cloud
 
-Sail runs your application and its services, such as PostgreSQL and Redis, in Docker. It works for PHP, Rust, and Go applications, and your machine needs only Docker: not PHP, Composer, Rust, or Go, and not the laravel/sail Composer package.
+Laravel Cloud's CLI deploys and manages your application on Laravel Cloud. `laravel extension install cloud` installs it with npm, and an application that depends on `@laravel/cloud-cli` runs its own copy.
 
 ```shell
-laravel extension install sail
-laravel sail install --with=pgsql,redis
-laravel dev
+laravel extension install cloud
+laravel cloud auth
+laravel ship
+laravel deploy
 ```
 
-`laravel sail install` writes `compose.yaml` and points `.env` at the services. After that, `laravel dev` starts the containers, and every other `laravel` command, such as `laravel migrate`, runs in the application's container. `laravel sail` also manages the containers, such as `laravel sail down` and `laravel sail shell`; run `laravel sail help` for the full list.
+`laravel ship` creates the application on Laravel Cloud and deploys it, and `laravel deploy` deploys it again. `laravel cloud <command>` runs any other Cloud command.

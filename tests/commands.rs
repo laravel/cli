@@ -45,7 +45,9 @@ fn main() {
 
 /// A stand-in for github.com: a local HTTP server and the files it serves, which `site` holds.
 struct GitHub {
-    root: TempDir,
+    _root: TempDir,
+    /// The directory without symbolic links, as the CLI reports it, such as macOS's `/private/var`.
+    path: PathBuf,
     url: String,
 }
 
@@ -53,7 +55,8 @@ impl GitHub {
     /// Serve `site/<path>` with 200 and `site/<path>.redirect` as a 302 to the URL inside it.
     fn new() -> Self {
         let root = TempDir::new().unwrap();
-        let site = root.path().join("site");
+        let path = root.path().canonicalize().unwrap();
+        let site = path.join("site");
         fs::create_dir(&site).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -78,11 +81,11 @@ impl GitHub {
                 let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
             }
         });
-        Self { root, url }
+        Self { _root: root, path, url }
     }
 
     fn path(&self) -> &Path {
-        self.root.path()
+        &self.path
     }
 
     /// Publish `files` as `repository`'s latest release, tagged `tag`, the way GitHub archives tags.
@@ -862,114 +865,113 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
     );
 }
 
-/// A stand-in for Docker that prints each Compose command it runs, with the variables Sail's
-/// compose file needs, and fails a command whose arguments end with `fail`.
-const DOCKER: &str = "#!/bin/sh\n\
-    case \"$*\" in info | 'compose version' | 'compose ps'*) exit 0 ;; esac\n\
-    echo \"docker $* home=$LARAVEL_SAIL_HOME user=$WWWUSER\"\n\
-    case \"$*\" in *' fail') exit 37 ;; esac\n";
+/// A stand-in for npm that installs a `cloud` program into the directory it runs in, recording the
+/// arguments it was given.
+const NPM: &str = "#!/bin/sh\n\
+    echo \"$*\" >> \"$NPM_LOG\"\n\
+    mkdir -p node_modules/.bin\n\
+    printf '#!/bin/sh\\necho \"installed cloud $*\"\\n' > node_modules/.bin/cloud\n\
+    chmod +x node_modules/.bin/cloud\n";
 
 #[cfg(unix)]
 #[test]
-fn sail_installs_from_the_cli_release_and_runs_application_commands_in_docker() {
+fn installs_an_npm_extension_with_npm_and_prefers_the_applications_copy() {
     use std::os::unix::fs::PermissionsExt;
 
     let github = GitHub::new();
     let bin = github.path().join("bin");
-    write(&bin.join("docker"), DOCKER);
-    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    write(&bin.join("npm"), NPM);
+    fs::set_permissions(bin.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        &github.path().join("site/npm/@laravel/cloud-cli/latest"),
+        "{\"name\":\"@laravel/cloud-cli\",\"version\":\"2.0.0\"}",
+    );
     let app = github.path().join("app");
     write(
         &app.join("go.mod"),
         "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n",
     );
-    write(
-        &app.join(".env.example"),
-        "APP_NAME=Example\nDATABASE_URL=postgres://postgres@127.0.0.1/laravel\nREDIS_URL=redis://127.0.0.1:6379\n",
-    );
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    )
-    .unwrap();
     let home = github.path().join("home");
+    let log = github.path().join("npm.log");
+    let path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let output = |args: &[&str]| {
         laravel(&app)
             .args(args)
-            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
             .env("HOME", &home)
             .env("PATH", &path)
-            .env_remove("LARAVEL_SAIL")
+            .env("NPM_LOG", &log)
+            .env("LARAVEL_CLI_NPM_REGISTRY", format!("{}/npm", github.url))
+            .env_remove("LARAVEL_CLI_EXTENSION_CLOUD")
             .stdin(Stdio::null())
             .output()
             .unwrap()
     };
 
-    let missing = output(&["sail", "install"]);
-    assert_eq!(missing.status.code(), Some(1));
+    let missing = output(&["cloud", "deploy"]);
     assert_eq!(
         String::from_utf8_lossy(&missing.stderr),
-        "Sail isn't installed; run `laravel extension install sail`\n"
+        "Laravel Cloud isn't installed; run `laravel extension install cloud`\n"
+    );
+    let undeployable = output(&["deploy"]);
+    assert_eq!(undeployable.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&undeployable.stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud` to deploy this application\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output(&["ship"]).stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud` to ship this application\n"
     );
 
-    // Publish Sail the way the CLI's release does: this repository's `extensions/sail`, archived...
-    let release = github.path().join("site/laravel/cli-releases/releases/download/v9.9.9");
-    fs::create_dir_all(&release).unwrap();
-    successful(
-        Command::new("tar")
-            .arg("-czf")
-            .arg(release.join("laravel-sail.tar.gz"))
-            .arg("-C")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/sail"))
-            .arg(".")
-            .output()
-            .unwrap(),
+    // The package's latest version on the registry is the one npm installs...
+    successful(output(&["extension", "install", "cloud"]));
+    let installed = home.join(".laravel/extensions/cloud");
+    let npm = fs::read_to_string(&log).unwrap();
+    assert!(npm.starts_with("install --omit=dev "), "{npm}");
+    assert!(npm.contains(" @laravel/cloud-cli@2.0.0 "), "{npm}");
+    assert!(npm.contains(&format!("--registry={}/npm", github.url)), "{npm}");
+    let record = fs::read_to_string(installed.join("installed.toml")).unwrap();
+    assert!(record.contains("version = \"2.0.0\""), "{record}");
+    assert!(record.contains("package = \"@laravel/cloud-cli\""), "{record}");
+    assert_eq!(
+        String::from_utf8(successful(output(&["cloud", "deploy", "--json"])).stdout).unwrap(),
+        "installed cloud deploy --json\n"
     );
-    successful(
-        Command::new("sh")
-            .args(["-c", "sha256sum laravel-sail.tar.gz > laravel-sail.tar.gz.sha256"])
-            .current_dir(&release)
-            .output()
-            .unwrap(),
+    assert_eq!(
+        String::from_utf8(successful(output(&["deploy", "production"])).stdout).unwrap(),
+        "installed cloud deploy production\n"
     );
-    github.redirect_latest(&github.path().join("site/laravel/cli-releases"), "releases/tag/v9.9.9");
-    successful(output(&["extension", "install", "sail"]));
-
-    successful(output(&["sail", "install", "--with=pgsql,redis"]));
-    let compose = fs::read_to_string(app.join("compose.yaml")).unwrap();
-    assert!(compose.contains("dockerfile: go.Dockerfile"), "{compose}");
+    assert_eq!(
+        String::from_utf8(successful(output(&["ship", "--region=us-east-2"])).stdout).unwrap(),
+        "installed cloud ship --region=us-east-2\n"
+    );
+    let upgrade = output(&["extension", "upgrade", "cloud"]);
     assert!(
-        compose.contains("depends_on:\n            - pgsql\n            - redis\n"),
-        "{compose}"
-    );
-    assert_eq!(
-        fs::read_to_string(app.join(".env")).unwrap(),
-        "APP_NAME=Example\nDATABASE_URL=postgres://sail:password@pgsql:5432/laravel\nREDIS_URL=redis://redis:6379\n"
+        String::from_utf8_lossy(&upgrade.stderr).contains("Laravel Cloud 2.0.0 is the latest version."),
+        "{upgrade:?}"
     );
 
-    // `laravel dev` and application commands now run in the containers, without Go on the host...
-    let installed = home.join(".laravel/extensions/sail");
-    let user = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
-    let suffix = format!("home={} user={}\n", installed.display(), user.trim());
+    // An application that depends on the package runs its own copy...
+    write(
+        &app.join("node_modules/@laravel/cloud-cli/package.json"),
+        "{\"name\":\"@laravel/cloud-cli\",\"version\":\"3.0.0\",\"bin\":{\"cloud\":\"bin/run.js\"}}",
+    );
+    write(
+        &app.join("node_modules/.bin/cloud"),
+        "#!/bin/sh\necho \"application cloud $*\"\n",
+    );
+    fs::set_permissions(app.join("node_modules/.bin/cloud"), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
-        String::from_utf8(successful(output(&["dev"])).stdout).unwrap(),
-        format!("docker compose up {suffix}")
+        String::from_utf8(successful(output(&["cloud", "deploy"])).stdout).unwrap(),
+        "application cloud deploy\n"
     );
     assert_eq!(
-        String::from_utf8(successful(output(&["migrate", "--force"])).stdout).unwrap(),
-        format!("docker compose run --rm -T laravel.test laravel migrate --force {suffix}")
+        String::from_utf8(successful(output(&["deploy"])).stdout).unwrap(),
+        "application cloud deploy\n"
     );
-    assert_eq!(output(&["fail"]).status.code(), Some(37));
+    let list = String::from_utf8(successful(output(&["extension", "list"])).stdout).unwrap();
+    assert!(list.contains("cloud  3.0.0, the application's copy"), "{list}");
 
-    // Inside Sail's own container, the CLI runs commands itself...
-    let inside = laravel(&app)
-        .arg("migrate")
-        .env("HOME", &home)
-        .env("PATH", &path)
-        .env("LARAVEL_SAIL", "1")
-        .output()
-        .unwrap();
-    assert!(
-        !String::from_utf8_lossy(&inside.stdout).contains("docker"),
-        "{inside:?}"
-    );
+    successful(output(&["extension", "remove", "cloud"]));
+    assert!(!installed.exists());
 }

@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use clap::Parser;
 
 use crate::agent::Agent;
+use crate::extension::Step;
 use crate::style::{self, Colors, Tone};
 use crate::{prompt, update};
 
@@ -98,37 +99,66 @@ pub fn run(
             if let Some(problem) = starter::invalid_name(&name) {
                 bail!(problem);
             }
+            let adoption = crate::extension::adopt(language.as_str(), interactive)?;
             ping_new_install(language, agent);
-            let created = starter::create(&name, stack, interactive)?;
-            crate::extension::new_after(&created, interactive)?;
+            let created = starter::create(&name, stack, interactive, adoption.is_none())?;
+            let mut steps = vec![format!("cd {name}")];
+            let migrated = match adoption {
+                Some(adoption) => {
+                    let retry = adoption.command();
+                    let finished = adoption.setup(&created, &starter::steps(stack, &created)?)?;
+                    // This machine has neither the dependencies nor the toolchain, so set it up again...
+                    if !finished && !crate::extension::taken_over(&created) {
+                        steps.push(retry);
+                    }
+                    finished
+                }
+                None => false,
+            };
             let docs = match stack {
                 Stack::Rust => "https://laravel.com/rust/docs",
                 Stack::Go => "https://laravel.com/go/docs",
             };
-            ready(
-                &[
-                    format!("cd {name}"),
-                    "laravel migrate".to_owned(),
-                    "laravel dev".to_owned(),
-                ],
-                "Check out the documentation:",
-                docs,
-            );
+            if !migrated {
+                steps.push("laravel migrate".to_owned());
+            }
+            steps.push("laravel dev".to_owned());
+            ready(&steps, "Check out the documentation:", docs);
         }
         Language::Php => {
             if !options.php_options.force && php::installation_directory(&name)?.exists() {
                 bail!("Application already exists!");
             }
             php::ask(&mut options.php_options, interactive)?;
+            let adoption = crate::extension::adopt(language.as_str(), interactive)?;
             let created = php::installation_directory(&name)?;
             *directory = Some(created.clone());
             ping_new_install(language, agent);
             let mut steps = php::create(&name, &options.php_options, interactive)?;
-            // An extension such as Sail now serves the application, instead of Composer or Herd...
-            if crate::extension::new_after(&created, interactive)?
-                && let Some(last) = steps.last_mut()
-            {
-                *last = "laravel dev".to_owned();
+            if let Some(adoption) = adoption {
+                // npm installs again for Linux, which can't load the native packages it installed here...
+                let mut finish = Vec::new();
+                if !options.php_options.no_node {
+                    finish.push(Step::new(
+                        "Installing npm packages...",
+                        "Packages installed",
+                        &["npm", "install", "--ignore-scripts"],
+                    ));
+                }
+                finish.push(Step::new(
+                    "Running database migrations...",
+                    "Database migrated",
+                    &["laravel", "migrate", "--no-interaction"],
+                ));
+                let finished = adoption.setup(&created, &finish)?;
+                // The extension now serves the application, instead of Composer or Herd...
+                if crate::extension::taken_over(&created) {
+                    steps = vec![format!("cd {name}")];
+                    if !finished {
+                        steps.push("laravel migrate".to_owned());
+                    }
+                    steps.push("laravel dev".to_owned());
+                }
             }
             ready(&steps, "Check out our documentation:", "https://laravel.com/php/docs");
         }
