@@ -20,12 +20,17 @@ pub enum Stack {
 }
 
 impl Stack {
-    /// The starter app's repository.
-    fn repository(self) -> String {
-        update::github(match self {
+    /// The starter app's GitHub repository.
+    pub const fn github_repository(self) -> &'static str {
+        match self {
             Self::Rust => "laravel/rust",
             Self::Go => "laravel/go",
-        })
+        }
+    }
+
+    /// The starter app's repository.
+    fn repository(self) -> String {
+        update::github(self.github_repository())
     }
 }
 

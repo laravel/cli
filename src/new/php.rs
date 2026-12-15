@@ -111,6 +111,20 @@ impl PhpOptions {
         }
     }
 
+    /// The GitHub repository the application starts from: `laravel/laravel`, a Laravel starter kit,
+    /// or a community starter kit given as a GitHub URL.
+    pub fn github_repository(&self) -> Option<String> {
+        let Some(kit) = self.starter_kit() else {
+            return Some("laravel/laravel".to_owned());
+        };
+        if self.using_laravel_starter_kit() {
+            return Some(kit);
+        }
+        let path = kit.split_once("github.com/")?.1.trim_end_matches(".git");
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        Some(format!("{}/{}", parts.next()?, parts.next()?))
+    }
+
     fn using_starter_kit(&self) -> bool {
         self.react || self.svelte || self.vue || self.livewire || self.using.is_some()
     }
