@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::node::PackageManager;
 use crate::project::Project;
 use crate::style::Colors;
 
@@ -88,13 +89,17 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     replace(command)
 }
 
-/// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
+/// Run the project's `dev` script with its package manager, or `composer run dev` for PHP, which
+/// starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
-    let mut command = match project {
-        Project::Php(_) => tool("composer"),
-        Project::Rust(_) | Project::Go(_) => tool("npm"),
+    let command = match project {
+        Project::Php(root) => {
+            let mut composer = tool("composer");
+            composer.args(["run", "dev"]).current_dir(root);
+            composer
+        }
+        Project::Rust(root) | Project::Go(root) => PackageManager::for_app(root)?.run("dev", root),
     };
-    command.args(["run", "dev"]).current_dir(project.root());
     replace(command)
 }
 
@@ -218,17 +223,6 @@ fn exit_code(output: &Output) -> u8 {
 
 /// Replace this process with `command` on Unix, preserving terminal and signal handling. Windows
 /// waits for it instead.
-pub fn replace(mut command: Command) -> Result<ExitCode> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec()).context("couldn't start the application command")
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command.status().context("couldn't start the application command")?;
-        Ok(ExitCode::from(
-            status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1),
-        ))
-    }
+pub fn replace(command: Command) -> Result<ExitCode> {
+    crate::process::replace(command, "couldn't start the application command")
 }

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use toml_edit::DocumentMut;
 
+use crate::node::PackageManager;
 use crate::run::{self, succeed};
 use crate::{project, style, toolchain, update};
 
@@ -56,11 +57,9 @@ pub fn create(name: &str, stack: Stack, interactive: bool) -> Result<PathBuf> {
         bail!(problem);
     }
     let destination = std::env::current_dir()?.join(name);
-    // Check for npm first, so a missing npm doesn't fail the command after installing Rust or Go...
-    ensure!(
-        Command::new(run::program("npm")).arg("--version").output().is_ok(),
-        "`npm` isn't installed; install Node.js from https://nodejs.org"
-    );
+    // Pick the package manager first, so a missing one doesn't fail the command after installing
+    // Rust or Go...
+    let manager = PackageManager::preferred()?;
     toolchain::ensure(stack, interactive)?;
 
     style::task("Downloading the starter app...", "Starter app downloaded", || {
@@ -79,12 +78,21 @@ pub fn create(name: &str, stack: Stack, interactive: bool) -> Result<PathBuf> {
         }
         result
     })?;
-    style::task("Installing npm dependencies...", "npm dependencies installed", || {
-        let mut npm = run::tool("npm");
-        npm.args(["install", "--no-audit", "--no-fund", "--loglevel=error"]);
-        let failure = format!("npm couldn't install dependencies in `{}`", destination.display());
-        succeed(npm.current_dir(&destination), &failure)
-    })?;
+    let tool = manager.name();
+    style::task(
+        &format!("Installing {tool} dependencies..."),
+        &format!("{tool} dependencies installed"),
+        || {
+            switch_package_manager(&destination, manager)?;
+            let failure = format!("{tool} couldn't install dependencies in `{}`", destination.display());
+            succeed(&mut manager.install_dependencies(&destination), &failure)?;
+            // The application keeps only the lockfile of the manager that installed it...
+            if manager != PackageManager::Npm {
+                let _ = fs::remove_file(destination.join("package-lock.json"));
+            }
+            Ok(())
+        },
+    )?;
     style::task("Compiling the application...", "Application compiled", || {
         let built = match stack {
             Stack::Rust => run::build_rust(&destination, false),
@@ -101,6 +109,26 @@ pub fn create(name: &str, stack: Stack, interactive: bool) -> Result<PathBuf> {
     })?;
 
     Ok(destination)
+}
+
+/// Make the starter app, which is set up for npm, use `manager`: its scripts run one another with
+/// `npm run`, and Yarn 2+ needs a `node_modules` for the programs they run.
+fn switch_package_manager(destination: &Path, manager: PackageManager) -> Result<()> {
+    if manager == PackageManager::Npm {
+        return Ok(());
+    }
+    let path = destination.join("package.json");
+    let manifest = fs::read_to_string(&path).context("the starter app has no `package.json`")?;
+    fs::write(&path, manifest.replace("npm run ", &format!("{} run ", manager.name())))?;
+    if manager == PackageManager::Yarn {
+        // An empty `yarn.lock` makes the application its own project, rather than part of one above...
+        for (file, contents) in [(".yarnrc.yml", "nodeLinker: node-modules\n"), ("yarn.lock", "")] {
+            if !destination.join(file).exists() {
+                fs::write(destination.join(file), contents)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Unpack the starter app's `archive` into `destination` and name the application `name`.
@@ -215,4 +243,30 @@ fn with_key(example: &str) -> Result<String> {
         env.push('\n');
     }
     Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_the_starter_app_at_the_package_manager() {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = "{\"scripts\": {\"dev\": \"concurrently \\\"npm run dev:server\\\"\"}}";
+        fs::write(app.path().join("package.json"), manifest).unwrap();
+
+        switch_package_manager(app.path(), PackageManager::Npm).unwrap();
+        assert_eq!(fs::read_to_string(app.path().join("package.json")).unwrap(), manifest);
+
+        switch_package_manager(app.path(), PackageManager::Yarn).unwrap();
+        assert_eq!(
+            fs::read_to_string(app.path().join("package.json")).unwrap(),
+            manifest.replace("npm run", "yarn run")
+        );
+        assert_eq!(
+            fs::read_to_string(app.path().join(".yarnrc.yml")).unwrap(),
+            "nodeLinker: node-modules\n"
+        );
+        assert_eq!(fs::read_to_string(app.path().join("yarn.lock")).unwrap(), "");
+    }
 }

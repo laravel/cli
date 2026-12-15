@@ -1,5 +1,9 @@
 mod agent;
+mod args;
+mod extension;
 mod new;
+mod node;
+mod process;
 mod project;
 mod prompt;
 mod run;
@@ -12,19 +16,22 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use anyhow::Result;
+use args::parse;
 use project::Project;
 use style::{Colors, Tone};
 
-const COMMANDS: [(&str, &str); 3] = [
+const COMMANDS: [(&str, &str); 4] = [
     ("new <NAME>", "Create a Laravel application"),
     ("dev", "Start the application's development processes"),
+    ("extension <COMMAND>", "Install, list, upgrade, or remove extensions"),
     ("<COMMAND>", "Run an application console command"),
 ];
 
 const OPTIONS: [(&str, &str); 2] = [("-h, --help", "Print help"), ("-V, --version", "Print version")];
 
-const EXAMPLES: [&str; 5] = [
+const EXAMPLES: [&str; 6] = [
     "laravel new example-app",
+    "laravel extension list",
     "laravel route:list --json",
     "laravel help route:list",
     "laravel -- dev",
@@ -73,15 +80,32 @@ fn help() -> String {
             .join("\n")
     };
     let examples = EXAMPLES.map(|example| format!("  {example}")).join("\n");
+    let extensions: Vec<_> = extension::REGISTRY
+        .iter()
+        .flat_map(|extension| {
+            std::iter::once((extension.name, extension.description)).chain(
+                extension
+                    .commands
+                    .iter()
+                    .map(|command| (command.usage, command.description)),
+            )
+        })
+        .collect();
+    let extensions = if extensions.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n{}\n\n", bold("Extensions:"), rows(&extensions))
+    };
 
     format!(
         "Laravel CLI\n\n\
          {} {} {}\n\n\
          {}\n{}\n\n\
+         {extensions}\
          {}\n{}\n\n\
          {}\n{examples}\n\n\
          Run application commands from the project directory or any of its subdirectories.\n\
-         Use `--` to run an application command whose name this CLI reserves, such as `dev` or `--help`.",
+         Use `--` to run an application command whose name this CLI reserves, such as `dev`, `deploy`, or `--help`.",
         bold("Usage:"),
         Tone::Accent.paint("laravel", colors),
         syntax("<COMMAND> [ARGS]..."),
@@ -93,87 +117,7 @@ fn help() -> String {
     )
 }
 
-/// Parse `laravel new`, printing help or a parser error the way application commands do.
-fn parse_new(args: impl IntoIterator<Item = OsString>) -> Result<new::Options, ExitCode> {
-    use clap::error::ErrorKind;
-    use clap::{CommandFactory, FromArgMatches};
-
-    let matches = new::Options::command()
-        .styles(style::styles())
-        .try_get_matches_from(std::iter::once(OsString::from("laravel new")).chain(args));
-    match matches.and_then(|matches| new::Options::from_arg_matches(&matches)) {
-        Ok(new) => Ok(new),
-        Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
-            let _ = error.print();
-            Err(ExitCode::SUCCESS)
-        }
-        Err(error) => {
-            style::error(parser_message(&error));
-            Err(ExitCode::from(2))
-        }
-    }
-}
-
-/// Clap's error with the framework's headlines: no `error:` prefix, names in backticks, and no tips.
-fn parser_message(error: &clap::Error) -> String {
-    use clap::error::{ContextKind, ContextValue, ErrorKind};
-
-    let rendered = error.to_string();
-    let mut paragraphs = rendered.strip_prefix("error: ").unwrap_or(&rendered).split("\n\n");
-    let original = paragraphs.next().unwrap_or_default();
-    let argument = |kind| match error.get(kind) {
-        Some(ContextValue::String(value)) => Some(placeholderless(value)),
-        _ => None,
-    };
-    let headline = match error.kind() {
-        ErrorKind::UnknownArgument => {
-            argument(ContextKind::InvalidArg).map(|argument| format!("unexpected argument `{argument}`"))
-        }
-        ErrorKind::MissingRequiredArgument => match error.get(ContextKind::InvalidArg) {
-            Some(ContextValue::Strings(arguments)) if arguments.len() == 1 => Some(format!(
-                "missing required argument `{}`",
-                placeholderless(&arguments[0])
-            )),
-            Some(ContextValue::Strings(arguments)) => Some(format!(
-                "missing required arguments:\n  {}",
-                arguments
-                    .iter()
-                    .map(|argument| placeholderless(argument))
-                    .collect::<Vec<_>>()
-                    .join("\n  ")
-            )),
-            _ => None,
-        },
-        ErrorKind::InvalidValue => {
-            argument(ContextKind::InvalidArg).map(|argument| format!("argument `{argument}` requires a value"))
-        }
-        // Clap reports a repeated argument as a conflict with itself...
-        ErrorKind::ArgumentConflict => match (error.get(ContextKind::InvalidArg), error.get(ContextKind::PriorArg)) {
-            (Some(ContextValue::String(argument)), Some(ContextValue::String(prior))) if argument == prior => Some(
-                format!("argument `{}` can't be used multiple times", placeholderless(argument)),
-            ),
-            (Some(ContextValue::String(argument)), Some(ContextValue::String(prior))) => Some(format!(
-                "argument `{}` can't be used with `{}`",
-                placeholderless(argument),
-                placeholderless(prior)
-            )),
-            _ => None,
-        },
-        _ => None,
-    };
-    let normalized = headline.is_some();
-    let paragraphs = paragraphs.skip_while(|paragraph| {
-        normalized && !paragraph.starts_with("Usage:") && !paragraph.starts_with("For more information,")
-    });
-    std::iter::once(headline.unwrap_or_else(|| original.to_owned()))
-        .chain(paragraphs.map(|paragraph| paragraph.replace("'--help'", "`--help`")))
-        .filter(|paragraph| !paragraph.trim_start().starts_with("tip:"))
-        .collect::<Vec<_>>()
-        .join("\n\n")
-        .trim_end()
-        .to_owned()
-}
-
+/// Run the CLI's own command, an extension, or the application's command.
 fn run() -> Result<ExitCode> {
     style::install_theme();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -191,7 +135,7 @@ fn run() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Some("new") => {
-            let options = match parse_new(args.into_iter().skip(1)) {
+            let options = match parse::<new::Options>(args.into_iter().skip(1)) {
                 Ok(options) => options,
                 Err(code) => return Ok(code),
             };
@@ -216,10 +160,20 @@ fn run() -> Result<ExitCode> {
                 Err(error) => Err(error),
             };
         }
+        Some("extension") => return extension::manage(args.into_iter().skip(1)),
         _ => {}
     }
+    let help = args[0] == "help" && args.len() == 2;
+    if help && args[1] == "extension" {
+        return extension::manage([OsString::from("--help")]);
+    }
+    // An extension or a command one adds, or `help` and one of those, runs it...
+    if let Some(entry) = args[usize::from(help)].to_str().and_then(extension::entry) {
+        let args = if help { vec!["--help".into()] } else { args.split_off(1) };
+        return extension::run(entry, args, help);
+    }
 
-    let project = Project::find(&std::env::current_dir()?)?;
+    let project = Project::require(&std::env::current_dir()?)?;
     if args.first().is_some_and(|arg| arg == "dev") {
         if args.len() > 1 {
             anyhow::bail!("the `dev` command takes no arguments; run application commands with `laravel -- dev`");
@@ -230,12 +184,4 @@ fn run() -> Result<ExitCode> {
         args.remove(0);
     }
     run::command(&project, args)
-}
-
-/// An argument's name without its value placeholder: `--workspace`, not `--workspace <PATH>`.
-fn placeholderless(argument: &str) -> String {
-    match argument.strip_prefix('-') {
-        Some(_) => argument.split([' ', '=']).next().unwrap_or(argument).to_owned(),
-        None => format!("<{}>", argument.trim_matches(['[', ']', '<', '>', '.'])),
-    }
 }

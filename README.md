@@ -103,12 +103,13 @@ cd example-app
 laravel dev
 ```
 
-In a PHP application, `laravel dev` runs `composer run dev`. In a Rust or Go application, it runs `npm run dev`.
+In a PHP application, `laravel dev` runs `composer run dev`. In a Rust or Go application, it runs the `dev` script with the application's package manager: the one `packageManager` in `package.json` names, or else the one its lockfile belongs to.
 
-Because the CLI reserves `new` and `dev`, along with `--help` and `--version`, prefix an application command with `--` if it shares one of those names:
+Because the CLI reserves `new`, `dev`, and `extension`, the names of extensions and their commands (`cloud`, `deploy`, and `ship`), and `--help` and `--version`, prefix an application command with `--` if it shares one of those names:
 
 ```shell
 laravel -- dev
+laravel -- deploy
 laravel -- --help
 ```
 
@@ -124,3 +125,20 @@ cargo clippy --all-targets -- -D warnings
 Releases are built with [dist](https://opensource.axo.dev/cargo-dist/). To publish a new release, bump `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit both files, push `main`, and push a matching version tag such as `v0.3.0`. Pushing the tag triggers `.github/workflows/release.yml`, which builds binaries for macOS, Linux, and Windows and publishes them with checksums and the shell and PowerShell installers to a GitHub release in the public [laravel/cli-releases](https://github.com/laravel/cli-releases) repository. The workflow needs a `GH_RELEASES_TOKEN` secret that can create releases there. You may run `dist plan` to preview a release locally.
 
 To learn more about the repository layout, module responsibilities, and test setup, read [AGENTS.md](AGENTS.md).
+
+## Extensions
+
+Extensions are Laravel-supported tools that run as `laravel <name>`. Install one with `laravel extension install <name>`, and see each extension and its version with `laravel extension list`. `laravel extension upgrade` updates installed extensions, and `laravel extension remove <name>` removes one.
+
+### Laravel Cloud
+
+Laravel Cloud's CLI deploys and manages your application on Laravel Cloud. `laravel extension install cloud` installs its npm package with the first of npm, pnpm, Bun, and Yarn that's installed, and an application that depends on `@laravel/cloud-cli` runs its own copy.
+
+```shell
+laravel extension install cloud
+laravel cloud auth
+laravel ship
+laravel deploy
+```
+
+`laravel ship` creates the application on Laravel Cloud and deploys it, and `laravel deploy` deploys it again. `laravel cloud <command>` runs any other Cloud command.

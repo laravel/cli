@@ -10,8 +10,25 @@ use tempfile::TempDir;
 
 fn laravel(directory: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_laravel"));
-    command.current_dir(directory);
     command
+        .current_dir(directory)
+        .env_remove("LARAVEL_CLI_PACKAGE_MANAGER")
+        .env_remove("LARAVEL_CLI_EXTENSION_CLOUD");
+    command
+}
+
+/// Write an executable script to `path`.
+#[cfg(unix)]
+fn executable(path: &Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    write(path, contents);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `PATH` with only `bin` and the system's own programs, so nothing else installed here is found.
+#[cfg(unix)]
+fn isolated_path(bin: &Path) -> std::ffi::OsString {
+    std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap()
 }
 
 fn successful(output: Output) -> Output {
@@ -45,7 +62,9 @@ fn main() {
 
 /// A stand-in for github.com: a local HTTP server and the files it serves, which `site` holds.
 struct GitHub {
-    root: TempDir,
+    _root: TempDir,
+    /// The directory without symbolic links, as the CLI reports it, such as macOS's `/private/var`.
+    path: PathBuf,
     url: String,
 }
 
@@ -53,7 +72,8 @@ impl GitHub {
     /// Serve `site/<path>` with 200 and `site/<path>.redirect` as a 302 to the URL inside it.
     fn new() -> Self {
         let root = TempDir::new().unwrap();
-        let site = root.path().join("site");
+        let path = root.path().canonicalize().unwrap();
+        let site = path.join("site");
         fs::create_dir(&site).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -78,11 +98,11 @@ impl GitHub {
                 let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
             }
         });
-        Self { root, url }
+        Self { _root: root, path, url }
     }
 
     fn path(&self) -> &Path {
-        self.root.path()
+        &self.path
     }
 
     /// Publish `files` as `repository`'s latest release, tagged `tag`, the way GitHub archives tags.
@@ -860,4 +880,398 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
             .output()
             .unwrap(),
     );
+}
+
+/// A stand-in for npm that installs a `cloud` program into the directory it runs in, recording the
+/// arguments it was given.
+const NPM: &str = "#!/bin/sh\n\
+    echo \"$*\" >> \"$NPM_LOG\"\n\
+    mkdir -p node_modules/.bin\n\
+    printf '#!/bin/sh\\necho \"installed cloud $*\"\\n' > node_modules/.bin/cloud\n\
+    chmod +x node_modules/.bin/cloud\n";
+
+#[cfg(unix)]
+#[test]
+fn installs_an_npm_extension_with_npm_and_prefers_the_applications_copy() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let github = GitHub::new();
+    let bin = github.path().join("bin");
+    write(&bin.join("npm"), NPM);
+    fs::set_permissions(bin.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        &github.path().join("site/npm/@laravel/cloud-cli/latest"),
+        "{\"name\":\"@laravel/cloud-cli\",\"version\":\"2.0.0\"}",
+    );
+    let app = github.path().join("app");
+    write(
+        &app.join("go.mod"),
+        "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n",
+    );
+    let home = github.path().join("home");
+    let log = github.path().join("npm.log");
+    let path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let output = |args: &[&str]| {
+        laravel(&app)
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env("NPM_LOG", &log)
+            .env("LARAVEL_CLI_NPM_REGISTRY", format!("{}/npm", github.url))
+            .env_remove("LARAVEL_CLI_EXTENSION_CLOUD")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let missing = output(&["cloud", "deploy"]);
+    assert_eq!(
+        String::from_utf8_lossy(&missing.stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud`, or `laravel -- cloud` for the \
+         application's own `cloud` command\n"
+    );
+    let undeployable = output(&["deploy"]);
+    assert_eq!(undeployable.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&undeployable.stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud` to deploy this application, or \
+         `laravel -- deploy` for the application's own `deploy` command\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output(&["ship"]).stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud` to ship this application, or \
+         `laravel -- ship` for the application's own `ship` command\n"
+    );
+
+    // The package's latest version on the registry is the one npm installs...
+    successful(output(&["extension", "install", "cloud"]));
+    let installed = home.join(".laravel/extensions/cloud");
+    let npm = fs::read_to_string(&log).unwrap();
+    assert!(npm.starts_with("install --omit=dev "), "{npm}");
+    assert!(npm.contains(" @laravel/cloud-cli@2.0.0 "), "{npm}");
+    assert!(npm.contains(&format!("--registry={}/npm", github.url)), "{npm}");
+    let record = fs::read_to_string(installed.join("installed.toml")).unwrap();
+    assert!(record.contains("version = \"2.0.0\""), "{record}");
+    assert!(record.contains("package = \"@laravel/cloud-cli\""), "{record}");
+    assert_eq!(
+        String::from_utf8(successful(output(&["cloud", "deploy", "--json"])).stdout).unwrap(),
+        "installed cloud deploy --json\n"
+    );
+    assert_eq!(
+        String::from_utf8(successful(output(&["deploy", "production"])).stdout).unwrap(),
+        "installed cloud deploy production\n"
+    );
+    assert_eq!(
+        String::from_utf8(successful(output(&["ship", "--region=us-east-2"])).stdout).unwrap(),
+        "installed cloud ship --region=us-east-2\n"
+    );
+    let upgrade = output(&["extension", "upgrade", "cloud"]);
+    assert!(
+        String::from_utf8_lossy(&upgrade.stderr).contains("Laravel Cloud 2.0.0 is the latest version."),
+        "{upgrade:?}"
+    );
+
+    // An application that depends on the package runs its own copy...
+    write(
+        &app.join("node_modules/@laravel/cloud-cli/package.json"),
+        "{\"name\":\"@laravel/cloud-cli\",\"version\":\"3.0.0\",\"bin\":{\"cloud\":\"bin/run.js\"}}",
+    );
+    write(
+        &app.join("node_modules/.bin/cloud"),
+        "#!/bin/sh\necho \"application cloud $*\"\n",
+    );
+    fs::set_permissions(app.join("node_modules/.bin/cloud"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        String::from_utf8(successful(output(&["cloud", "deploy"])).stdout).unwrap(),
+        "application cloud deploy\n"
+    );
+    assert_eq!(
+        String::from_utf8(successful(output(&["deploy"])).stdout).unwrap(),
+        "application cloud deploy\n"
+    );
+    let list = String::from_utf8(successful(output(&["extension", "list"])).stdout).unwrap();
+    assert!(list.contains("cloud  3.0.0, the application's copy"), "{list}");
+
+    successful(output(&["extension", "remove", "cloud"]));
+    assert!(!installed.exists());
+
+    // With no other copy, the program on `PATH` runs...
+    fs::remove_dir_all(app.join("node_modules")).unwrap();
+    write(&bin.join("cloud"), "#!/bin/sh\necho \"path cloud $*\"\n");
+    fs::set_permissions(bin.join("cloud"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        String::from_utf8(successful(output(&["deploy"])).stdout).unwrap(),
+        "path cloud deploy\n"
+    );
+
+    // ...and the build `LARAVEL_CLI_EXTENSION_CLOUD` names wins over every other copy...
+    let local = github.path().join("cloud-cli/bin/run.js");
+    write(
+        &local,
+        "#!/bin/sh\necho \"local cloud $*\" \"$LARAVEL_PROJECT_LANGUAGE\"\n",
+    );
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o755)).unwrap();
+    let with_local = |build: &Path| {
+        laravel(&app)
+            .arg("deploy")
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env("LARAVEL_CLI_EXTENSION_CLOUD", build)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        String::from_utf8(successful(with_local(&local)).stdout).unwrap(),
+        "local cloud deploy go\n"
+    );
+    let gone = github.path().join("gone.js");
+    assert_eq!(
+        String::from_utf8_lossy(&with_local(&gone).stderr),
+        format!(
+            "`LARAVEL_CLI_EXTENSION_CLOUD` names `{}`, which doesn't exist\n",
+            gone.display()
+        )
+    );
+}
+
+/// A stand-in for npm that installs a `cloud` program printing the version it was installed at, or
+/// fails when `NPM_FAIL` is set.
+const VERSIONED_NPM: &str = r#"#!/bin/sh
+if [ -n "$NPM_FAIL" ]; then
+    echo "the registry is unavailable" >&2
+    exit 1
+fi
+for arg; do
+    case "$arg" in
+        @laravel/cloud-cli@*) version="${arg#@laravel/cloud-cli@}" ;;
+    esac
+done
+mkdir -p node_modules/.bin
+printf '#!/bin/sh\necho "cloud %s $*"\n' "$version" > node_modules/.bin/cloud
+chmod +x node_modules/.bin/cloud
+"#;
+
+#[cfg(unix)]
+#[test]
+fn pins_upgrades_repairs_and_keeps_installed_extensions_when_installs_fail() {
+    let github = GitHub::new();
+    let bin = github.path().join("bin");
+    executable(&bin.join("npm"), VERSIONED_NPM);
+    let latest = |version: &str| {
+        write(
+            &github.path().join("site/npm/@laravel/cloud-cli/latest"),
+            &format!("{{\"name\":\"@laravel/cloud-cli\",\"version\":\"{version}\"}}"),
+        );
+    };
+    let home = github.path().join("home");
+    let extensions = home.join(".laravel/extensions");
+    let installed = extensions.join("cloud");
+    let path = isolated_path(&bin);
+    let run = |args: &[&str], fail: bool| {
+        let mut command = laravel(github.path());
+        command
+            .args(args)
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env("LARAVEL_CLI_NPM_REGISTRY", format!("{}/npm", github.url))
+            .stdin(Stdio::null());
+        if fail {
+            command.env("NPM_FAIL", "1");
+        }
+        command.output().unwrap()
+    };
+    let deploy = || String::from_utf8(successful(run(&["deploy"], false)).stdout).unwrap();
+    let stderr = |output: Output| String::from_utf8_lossy(&output.stderr).into_owned();
+
+    // A pinned version stays when upgrading, until a plain install unpins it...
+    latest("2.0.0");
+    successful(run(&["extension", "install", "cloud", "--pin=1.0.0"], false));
+    assert_eq!(deploy(), "cloud 1.0.0 deploy\n");
+    assert!(
+        fs::read_to_string(installed.join("installed.toml"))
+            .unwrap()
+            .contains("pinned = true")
+    );
+    assert!(
+        stderr(successful(run(&["extension", "upgrade"], false)))
+            .contains("Laravel Cloud is pinned to 1.0.0; run `laravel extension install cloud` to upgrade it."),
+    );
+    successful(run(&["extension", "install", "cloud"], false));
+    assert_eq!(deploy(), "cloud 2.0.0 deploy\n");
+    assert!(
+        fs::read_to_string(installed.join("installed.toml"))
+            .unwrap()
+            .contains("pinned = false")
+    );
+
+    // A copy missing its program installs again, rather than counting as installed...
+    fs::remove_dir_all(installed.join("node_modules")).unwrap();
+    assert!(stderr(run(&["deploy"], false)).starts_with("Laravel Cloud isn't installed"));
+    let reinstall = stderr(successful(run(&["extension", "install", "cloud"], false)));
+    assert!(reinstall.contains("Laravel Cloud 2.0.0 installed"), "{reinstall}");
+    assert_eq!(deploy(), "cloud 2.0.0 deploy\n");
+
+    // A failed upgrade keeps the installed copy, and leaves nothing behind...
+    latest("3.0.0");
+    let failed = run(&["extension", "upgrade", "cloud"], true);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(stderr(failed).contains("npm couldn't install `@laravel/cloud-cli@3.0.0`"));
+    assert_eq!(deploy(), "cloud 2.0.0 deploy\n");
+    let leftovers = || {
+        fs::read_dir(&extensions)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(leftovers(), Vec::<String>::new());
+
+    // An install interrupted after moving the old copy aside gets it back on the next install...
+    let interrupted = extensions.join(".cloud-1");
+    fs::create_dir(&interrupted).unwrap();
+    fs::rename(&installed, interrupted.join("previous")).unwrap();
+    assert_eq!(run(&["extension", "install", "cloud"], true).status.code(), Some(1));
+    assert_eq!(deploy(), "cloud 2.0.0 deploy\n");
+    assert_eq!(leftovers(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn reserved_names_say_how_to_reach_the_applications_own_commands() {
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    executable(&bin.join("php"), "#!/bin/sh\necho \"php $*\"\n");
+    let app = root.path().join("app");
+    write(
+        &app.join("composer.json"),
+        r#"{"require": {"php": "^8.2", "laravel/framework": "^12.0"}}"#,
+    );
+    write(&app.join("artisan"), "<?php\n");
+    let path = isolated_path(&bin);
+    let run = |args: &[&str]| {
+        laravel(&app)
+            .args(args)
+            .env("HOME", root.path().join("home"))
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+
+    assert_eq!(
+        String::from_utf8(successful(run(&["--", "deploy", "--force"])).stdout).unwrap(),
+        "php artisan deploy --force\n"
+    );
+    let deploy = run(&["deploy"]);
+    assert_eq!(deploy.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&deploy.stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud` to deploy this application, or \
+         `laravel -- deploy` for the application's own `deploy` command\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["help", "deploy"]).stderr),
+        "Laravel Cloud isn't installed; run `laravel extension install cloud`, or `laravel -- help deploy` for the \
+         application's own `deploy` command\n"
+    );
+
+    let help = String::from_utf8(successful(run(&["help", "extension"])).stdout).unwrap();
+    assert!(help.contains("Install an extension"), "{help}");
+    let unknown = run(&["extension", "bogus"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).starts_with("unrecognized command `bogus`"),
+        "{unknown:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dev_runs_the_dev_script_with_the_applications_package_manager() {
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    for manager in ["npm", "pnpm"] {
+        executable(&bin.join(manager), &format!("#!/bin/sh\necho \"{manager} $*\"\n"));
+    }
+    let app = root.path().join("app");
+    write(
+        &app.join("go.mod"),
+        "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n",
+    );
+    write(&app.join("package-lock.json"), "{}");
+    write(&app.join("pnpm-lock.yaml"), "");
+    let path = isolated_path(&bin);
+    let dev = || {
+        let output = laravel(&app)
+            .arg("dev")
+            .env("HOME", root.path().join("home"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        String::from_utf8(successful(output).stdout).unwrap()
+    };
+
+    // With several lockfiles, npm's wins...
+    assert_eq!(dev(), "npm run dev\n");
+    fs::remove_file(app.join("package-lock.json")).unwrap();
+    assert_eq!(dev(), "pnpm run dev\n");
+    // `packageManager` wins over the lockfile, and one that isn't installed falls back to the first that is...
+    write(&app.join("package.json"), r#"{"packageManager": "yarn@4.5.0"}"#);
+    assert_eq!(dev(), "npm run dev\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn new_installs_dependencies_with_the_chosen_package_manager() {
+    let github = github();
+    let framework = github.path().join("framework");
+    // The starter's scripts run one another with `npm run`, and its lockfile is npm's...
+    let manifest = "{\n    \"scripts\": {\n        \"dev\": \"concurrently \\\"npm run dev:server\\\" \\\"npm run dev:vite\\\"\"\n    }\n}\n";
+    github.release(
+        "laravel/rust",
+        "v0.2.1",
+        &[
+            ("Cargo.toml", &rust_manifest(&framework)),
+            ("src/lib.rs", ""),
+            ("src/main.rs", RUST_MAIN),
+            (".env.example", "APP_KEY=\n"),
+            ("package.json", manifest),
+            ("package-lock.json", "{}\n"),
+        ],
+    );
+    executable(&github.path().join("bin/pnpm"), "#!/bin/sh\necho \"$*\" > pnpm.log\n");
+    let parent = github.path().join("projects");
+    fs::create_dir(&parent).unwrap();
+
+    let output = successful(
+        new_command(&github, &parent)
+            .args(["my-app", "--rust"])
+            .env("LARAVEL_CLI_PACKAGE_MANAGER", "pnpm")
+            .output()
+            .unwrap(),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pnpm dependencies installed"), "{stderr}");
+    let app = parent.join("my-app");
+    assert_eq!(fs::read_to_string(app.join("pnpm.log")).unwrap(), "install\n");
+    assert_eq!(
+        fs::read_to_string(app.join("package.json")).unwrap(),
+        manifest.replace("npm run", "pnpm run")
+    );
+    assert!(!app.join("package-lock.json").exists());
+
+    // A manager that isn't installed fails before anything is installed or downloaded...
+    let missing = new_command(&github, &parent)
+        .args(["other-app", "--rust"])
+        .env("LARAVEL_CLI_PACKAGE_MANAGER", "yarn")
+        .env("PATH", isolated_path(&github.path().join("bin")))
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .ends_with("`LARAVEL_CLI_PACKAGE_MANAGER` is `yarn`, which isn't installed\n"),
+        "{missing:?}"
+    );
+    assert!(!parent.join("other-app").exists());
 }
