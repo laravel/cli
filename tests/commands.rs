@@ -861,3 +861,57 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
             .unwrap(),
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn self_update_runs_the_installer_only_when_a_newer_release_exists() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let github = GitHub::new();
+    let releases = github.path().join("site/laravel/cli-releases");
+    let bin = github.path().join("bin");
+    let log = github.path().join("installer.log");
+    write(
+        &bin.join("sh"),
+        &format!("#!/bin/sh\necho \"$@\" >> {:?}\n", log.display().to_string()),
+    );
+    fs::set_permissions(bin.join("sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let self_update = || {
+        let mut command = laravel(github.path());
+        command
+            .arg("self-update")
+            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+            .env("HOME", github.path().join("home"))
+            .env("PATH", &path);
+        command.output().unwrap()
+    };
+
+    let current = env!("CARGO_PKG_VERSION");
+    github.redirect_latest(&releases, &format!("releases/tag/v{current}"));
+    let output = successful(self_update());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("The Laravel CLI is up to date (version {current}).\n")
+    );
+    assert!(!log.exists());
+
+    github.redirect_latest(&releases, "releases/tag/v999.0.0");
+    let output = successful(self_update());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("CLI updated to version 999.0.0"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "-c curl -fsSL https://laravel.com/install.sh | sh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(github.path().join("home/.laravel/latest-version")).unwrap(),
+        "999.0.0"
+    );
+
+    let output = laravel(github.path()).args(["self-update", "now"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+}

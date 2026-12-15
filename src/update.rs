@@ -1,4 +1,5 @@
-//! The update notice `laravel new` shows when a newer CLI is released, ported from laravel/installer.
+//! `laravel self-update`, and the update notice `laravel new` shows when a newer CLI is released, ported from
+//! laravel/installer.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -9,7 +10,7 @@ use anyhow::{Context, Result};
 use crate::{prompt, run, style};
 
 /// The public repository the CLI's releases are published to.
-const REPOSITORY: &str = "https://github.com/laravel/cli-releases";
+const RELEASES: &str = "laravel/cli-releases";
 
 /// Set while `laravel new` reruns itself after updating, so a failed update doesn't loop.
 const ATTEMPTED: &str = "LARAVEL_CLI_UPDATE_ATTEMPTED";
@@ -41,14 +42,59 @@ pub fn check(interactive: bool) -> Result<()> {
 
     style::task("Updating the Laravel CLI...", "CLI updated", install)?;
     // The installer puts the new CLI in `~/.laravel/bin`, which may not be first on `PATH`...
-    let installed = std::env::home_dir()
-        .context("couldn't find your home directory")?
-        .join(".laravel/bin")
-        .join(if cfg!(windows) { "laravel.exe" } else { "laravel" });
-    let mut command = Command::new(installed);
+    let mut command = Command::new(installed_path()?);
     command.args(std::env::args_os().skip(1)).env(ATTEMPTED, "1");
     style::hand_over(&mut command);
     run::replace(command).map(drop)
+}
+
+/// Update the CLI to the latest release, if it isn't already.
+pub fn self_update() -> Result<()> {
+    style::intro("Update Laravel CLI", false);
+    let current = env!("CARGO_PKG_VERSION");
+    let latest = latest_release(&repository(RELEASES), 30)?
+        .map(|tag| tag.trim_start_matches('v').to_owned())
+        .filter(|version| !version.is_empty())
+        .context("couldn't find the latest Laravel CLI release")?;
+    if version(&latest) <= version(current) {
+        style::success(format!("The Laravel CLI is up to date (version {current})."));
+        return Ok(());
+    }
+
+    // Before installing, since on Windows the installer step moves this binary aside...
+    let running = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    style::task(
+        &format!("Updating the Laravel CLI to version {latest}..."),
+        &format!("CLI updated to version {latest}"),
+        install,
+    )?;
+    remember(&latest);
+
+    // The installer only replaces the CLI in `~/.laravel/bin`...
+    let installed = installed_path()?;
+    if running.is_some_and(|running| std::fs::canonicalize(&installed).is_ok_and(|installed| installed != running)) {
+        style::warn(format!(
+            "The new version is in `{}`, but this command ran a Laravel CLI installed elsewhere. Remove the old one \
+             or put `~/.laravel/bin` first on your `PATH`.",
+            installed.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Where the one-line installer puts the CLI.
+fn installed_path() -> Result<PathBuf> {
+    Ok(std::env::home_dir()
+        .context("couldn't find your home directory")?
+        .join(".laravel/bin")
+        .join(if cfg!(windows) { "laravel.exe" } else { "laravel" }))
+}
+
+/// The GitHub `repository`, such as `laravel/rust`, under `LARAVEL_CLI_REPOSITORIES`, which defaults to
+/// `https://github.com`.
+pub fn repository(repository: &str) -> String {
+    let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
+    format!("{}/{repository}", base.trim_end_matches('/'))
 }
 
 /// Run the one-line installer, which replaces this binary.
@@ -104,17 +150,14 @@ fn latest_version() -> Option<String> {
         return cached;
     }
 
-    let fetched = latest_release(REPOSITORY, 3)
+    let fetched = latest_release(&repository(RELEASES), 3)
         .ok()
         .flatten()
         .map(|tag| tag.trim_start_matches('v').to_owned())
         .filter(|version| !version.is_empty());
     match fetched {
         Some(version) => {
-            if let Some(parent) = cache.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&cache, &version);
+            remember(&version);
             Some(version)
         }
         None => cached,
@@ -153,6 +196,17 @@ pub fn latest_release(repository: &str, max_time: u32) -> Result<Option<String>>
         return Ok(None);
     }
     anyhow::bail!("couldn't find `{repository}` (HTTP {status})")
+}
+
+/// Cache `version` as the latest release.
+fn remember(version: &str) {
+    let Some(cache) = cache_path() else {
+        return;
+    };
+    if let Some(parent) = cache.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(cache, version);
 }
 
 fn cache_path() -> Option<PathBuf> {

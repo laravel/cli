@@ -15,9 +15,10 @@ use anyhow::Result;
 use project::Project;
 use style::{Colors, Tone};
 
-const COMMANDS: [(&str, &str); 3] = [
+const COMMANDS: [(&str, &str); 4] = [
     ("new <NAME>", "Create a Laravel application"),
     ("dev", "Start the application's development processes"),
+    ("self-update", "Update the Laravel CLI to the latest version"),
     ("<COMMAND>", "Run an application console command"),
 ];
 
@@ -81,7 +82,7 @@ fn help() -> String {
          {}\n{}\n\n\
          {}\n{examples}\n\n\
          Run application commands from the project directory or any of its subdirectories.\n\
-         Use `--` to run an application command whose name this CLI reserves, such as `dev` or `--help`.",
+         Use `--` to run an application command whose name this CLI reserves, such as `dev`, `self-update`, or `--help`.",
         bold("Usage:"),
         Tone::Accent.paint("laravel", colors),
         syntax("<COMMAND> [ARGS]..."),
@@ -215,6 +216,15 @@ fn run() -> Result<ExitCode> {
                 Err(error) if error.is::<prompt::Cancelled>() => Ok(ExitCode::FAILURE),
                 Err(error) => Err(error),
             };
+        }
+        Some("self-update") => {
+            if args.len() > 1 {
+                anyhow::bail!(
+                    "the `self-update` command takes no arguments; run application commands with `laravel -- self-update`"
+                );
+            }
+            update::self_update()?;
+            return Ok(ExitCode::SUCCESS);
         }
         _ => {}
     }
